@@ -1,0 +1,14 @@
+diff --git a/build.rs b/build.rs
+index 18bef01..7ab9154 100644
+--- a/build.rs
++++ b/build.rs
+@@ -1,6 +1,7 @@
+ fn main() {
+-    #[cfg(target_os = "windows")]
+-    {
++    // Patched for cross-compilation: a build script is compiled for the host, so
++    // cfg(target_os = "windows") is false on a Linux host. CARGO_CFG_TARGET_OS is the target.
++    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+         println!("cargo:rerun-if-changed=assets/icon.ico");
+         let mut res = winresource::WindowsResource::new();
+         res.set_icon("assets/icon.ico");

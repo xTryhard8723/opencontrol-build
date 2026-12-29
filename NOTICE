@@ -1,0 +1,37 @@
+NOTICE
+======
+
+This repository redistributes a Windows build of OpenControl.
+
+  OpenControl
+  Copyright 2026 Joshua Lawrence
+  Source:  https://github.com/JoshuaALawrence/OpenControl
+  Commit:  80189ad9b65789b0f305c30baf434ea369b4cb9a (main, 2026-12-27 02:19:40 -06:00)
+  Version: 0.2.0
+  License: GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)
+
+The full license text is in the LICENSE file, copied unchanged from upstream.
+
+Modifications to the upstream source
+-----------------------------------
+One build-script change, needed only when cross-compiling from a non-Windows host
+(see build.rs.patch):
+
+  build.rs: the guard around embedding the application icon and version
+  information was changed from the compile-time check
+  #[cfg(target_os = "windows")] to a runtime check of the CARGO_CFG_TARGET_OS
+  environment variable. Build scripts are compiled for the host, so on Linux the
+  original check is false and the resources would be left out of the .exe.
+  No program logic was changed.
+
+Corresponding source
+--------------------
+The complete corresponding source for the distributed binary is:
+  - upstream source at the commit above:
+    https://github.com/JoshuaALawrence/OpenControl/tree/80189ad9b65789b0f305c30baf434ea369b4cb9a
+  - plus build.rs.patch from this repository
+  - the source archive OpenControl-src-80189ad-patched.tar.gz attached to this
+    repository's GitHub release (upstream commit with build.rs.patch applied)
+  - the build script build.sh in this repository
+
+This build is not affiliated with or endorsed by the upstream author.
