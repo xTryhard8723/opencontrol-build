@@ -39,12 +39,16 @@ if [ ! -d "$SRC/.git" ]; then
 fi
 cd "$SRC"
 git checkout --quiet --detach "$UPSTREAM_SHA"
-git checkout --quiet -- build.rs
+git checkout --quiet -- build.rs src
 
 # build.rs guards the icon/version resources with #[cfg(target_os = "windows")].
 # A build script is compiled for the HOST, so on Linux that cfg is false and the
 # resources would be silently dropped. The patch checks CARGO_CFG_TARGET_OS instead.
 git apply "$HERE/build.rs.patch"
+
+# Configurable cancel (panic) key, default End instead of upstream's Escape:
+# OPENCONTROL_CANCEL_KEY env var, or cancel-key.txt next to the exe.
+git apply "$HERE/cancel-key.patch"
 
 cargo +stable xwin build --release --locked --target "$TARGET"
 

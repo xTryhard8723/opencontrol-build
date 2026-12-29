@@ -10,6 +10,23 @@ and [NOTICE](NOTICE). It is not affiliated with or endorsed by the upstream auth
 
 ## Download
 
+Latest release (configurable cancel key, default **End**): https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-cancelkey-80189ad
+
+| Asset | What it is |
+| --- | --- |
+| `OpenControl.exe` | The MCP server (single executable, about 4.9 MB) |
+| `SHA256SUMS.txt` | SHA-256 checksum of `OpenControl.exe` |
+
+```
+SHA256  OpenControl.exe
+644df003d7b8b5a9aad244b9e16a71841fd4a084ebec51ca0f16b245593356c6
+```
+
+The previous release [v0.2.0-80189ad](https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-80189ad) is the same build without the cancel-key change, so its panic key is still Escape.
+
+## Previous release contents (v0.2.0-80189ad)
+
+
 Release: https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-80189ad
 
 | Asset | What it is |
@@ -70,6 +87,7 @@ git clone https://github.com/JoshuaALawrence/OpenControl
 cd OpenControl
 git checkout 80189ad9b65789b0f305c30baf434ea369b4cb9a
 git apply ../build.rs.patch
+git apply ../cancel-key.patch
 cargo xwin build --release --locked --target x86_64-pc-windows-msvc
 # result: target/x86_64-pc-windows-msvc/release/OpenControl.exe
 ```
@@ -83,6 +101,11 @@ cross-compiled `.exe` came out without its icon and version resource. The patch 
 `CARGO_CFG_TARGET_OS` environment variable (the target) instead. No program logic changed.
 After the patch, the `.rsrc` section of this build is byte-for-byte identical to the one in
 upstream's own `v0.2.0` release binary.
+
+The second change is [cancel-key.patch](cancel-key.patch), which makes the cancel (panic) key
+configurable with **End** as the default instead of upstream's fixed Escape. It touches
+`src/interrupt.rs`, `src/input/mod.rs` and `src/main.rs`; see [Cancel key](#cancel-key).
+[opencontrol-cancel-key.patch](opencontrol-cancel-key.patch) contains both changes in one file.
 
 The release profile is upstream's (`opt-level = "s"`, LTO, one codegen unit, stripped).
 
@@ -106,10 +129,65 @@ The release profile is upstream's (`opt-level = "s"`, LTO, one codegen unit, str
 5. Windows does not let a normal-privilege process send input to windows of programs running
    as administrator. Controlling such an elevated window would require running the MCP client
    elevated too; everything else works without admin rights.
-6. Pressing the physical **Escape** key stops the agent (upstream feature).
+6. Pressing the physical **cancel key** stops the agent. In this build the default is **End** (upstream used Escape); see [Cancel key](#cancel-key) to change it.
 7. Optional: hide chosen apps from the AI with `OPENCONTROL_BLOCK_EXE` / `OPENCONTROL_BLOCK_TITLE`
    or `%APPDATA%\OpenControl\blocklist.json`, and shorten the tool list with `OPENCONTROL_TOOLS`
    (see the upstream README).
+
+## Cancel key
+
+Upstream OpenControl stops the current action when the user presses the physical **Escape** key.
+Because Escape is pressed often during normal work, this build makes that key configurable, and
+the default is **End**.
+
+The key is chosen once, when OpenControl starts, in this order:
+
+1. The environment variable `OPENCONTROL_CANCEL_KEY`, if it is set and not empty.
+2. Otherwise the first non-empty line of a file named `cancel-key.txt` in the same folder as
+   `OpenControl.exe`.
+3. Otherwise **End**.
+
+Names are case-insensitive and are the key names OpenControl already accepts for key presses, for example:
+
+| Name | Key |
+| --- | --- |
+| `End` | End (default) |
+| `Escape` or `Esc` | Escape (upstream behavior) |
+| `Pause` or `Break` | Pause/Break |
+| `Home`, `Insert`, `Delete`, `PageUp`, `PageDown` | navigation keys |
+| `F1` ... `F24` | function keys, e.g. `F12` |
+| `ScrollLock`, `PrintScreen`, `CapsLock`, `NumLock` | lock / system keys |
+| a single letter or digit, e.g. `q` | that key |
+
+An unknown name is logged to stderr and End is used. On startup OpenControl writes the chosen key
+to stderr, for example `opencontrol: cancel key is End (default)`. Restart the MCP client after
+changing the setting.
+
+Notes:
+- Use a single key, not a combination such as `ctrl+end`.
+- The End key on the numeric keypad sends the same End key code when Num Lock is off.
+- Choose a key you do not press often, otherwise the agent gets stopped by accident.
+
+Example for OpenCode v2, keeping End explicitly:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "opencontrol": {
+        "type": "local",
+        "command": ["C:\\Users\\<you>\\tools\\opencontrol\\OpenControl.exe"],
+        "environment": {
+          "OPENCONTROL_CANCEL_KEY": "End"
+        }
+      }
+    }
+  }
+}
+```
+
+To go back to Escape, set `"OPENCONTROL_CANCEL_KEY": "Escape"`, or write `Escape` into
+`cancel-key.txt` next to the exe.
 
 ## OpenCode v2 configuration
 
@@ -150,9 +228,15 @@ Set `"disabled": true` to turn the server off without removing it.
 
 ## What was tested
 
-- `file`: `PE32+ executable for MS Windows 6.00 (console), x86-64`.
-- Under Wine 10.0 on Linux, the server answered an MCP `initialize` request
-  (protocol 2025-06-18) and `tools/list` returned 56 tools, the same as upstream's own
-  `v0.2.0` binary run the same way.
-- Not tested: real Windows, UI Automation, screen capture, OCR, and connecting from OpenCode
-  on a corporate PC.
+- `file`: `PE32+ executable for MS Windows 6.00 (console), x86-64`. The icon and version resources are embedded.
+- Under Wine 10.0 on Linux, the server answered an MCP `initialize` request (protocol 2025-06-18)
+  and `tools/list` returned 56 tools.
+- Cancel-key selection, checked from the startup log line under Wine:
+  - nothing configured: `cancel key is End (default)`
+  - `OPENCONTROL_CANCEL_KEY=Escape`: `cancel key is Escape (OPENCONTROL_CANCEL_KEY)`
+  - `OPENCONTROL_CANCEL_KEY=Pause`: `cancel key is Pause (OPENCONTROL_CANCEL_KEY)`
+  - `OPENCONTROL_CANCEL_KEY=NoSuchKey`: falls back to End with a warning
+  - `cancel-key.txt` containing `Escape` (with a UTF-8 BOM): `cancel key is Escape (cancel-key.txt)`
+  - both set (`F12` in the environment, `Escape` in the file): the environment variable wins
+- Not tested: real Windows, actually pressing End or another cancel key, UI Automation, screen
+  capture, OCR, and connecting from OpenCode on a corporate PC.

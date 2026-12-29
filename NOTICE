@@ -14,7 +14,7 @@ The full license text is in the LICENSE file, copied unchanged from upstream.
 
 Modifications to the upstream source
 -----------------------------------
-One build-script change, needed only when cross-compiling from a non-Windows host
+1. One build-script change, needed only when cross-compiling from a non-Windows host
 (see build.rs.patch):
 
   build.rs: the guard around embedding the application icon and version
@@ -24,14 +24,29 @@ One build-script change, needed only when cross-compiling from a non-Windows hos
   original check is false and the resources would be left out of the .exe.
   No program logic was changed.
 
+2. Configurable cancel (panic) key (see cancel-key.patch):
+
+  src/interrupt.rs: the physical-key watchers (raw input and polling) no longer
+  hard-code VK_ESCAPE (0x1B). The cancel key is read once at startup from the
+  OPENCONTROL_CANCEL_KEY environment variable, else from cancel-key.txt next to
+  the executable, else it defaults to End (VK_END, 0x23). Key names are resolved
+  with the existing key-name table in src/input/keysym.rs; an unknown name falls
+  back to End. The stop message no longer names Escape.
+  src/input/mod.rs: when OpenControl itself holds a key down, the polling watcher
+  is suppressed for the configured cancel key instead of only for Escape.
+  src/main.rs: the server instructions tell the agent the user can stop it with
+  the physical cancel key (End by default).
+
 Corresponding source
 --------------------
 The complete corresponding source for the distributed binary is:
   - upstream source at the commit above:
     https://github.com/JoshuaALawrence/OpenControl/tree/80189ad9b65789b0f305c30baf434ea369b4cb9a
-  - plus build.rs.patch from this repository
-  - the source archive OpenControl-src-80189ad-patched.tar.gz attached to this
-    repository's GitHub release (upstream commit with build.rs.patch applied)
+  - plus build.rs.patch and cancel-key.patch from this repository (or
+    opencontrol-cancel-key.patch, which contains both)
+  - the source archive OpenControl-src-80189ad-patched.tar.gz attached to the
+    v0.2.0-80189ad release (upstream commit with build.rs.patch applied only);
+    for the current build, apply cancel-key.patch on top of it
   - the build script build.sh in this repository
 
 This build is not affiliated with or endorsed by the upstream author.

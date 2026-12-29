@@ -1,0 +1,175 @@
+diff --git a/build.rs b/build.rs
+index 18bef01..7ab9154 100644
+--- a/build.rs
++++ b/build.rs
+@@ -1,6 +1,7 @@
+ fn main() {
+-    #[cfg(target_os = "windows")]
+-    {
++    // Patched for cross-compilation: a build script is compiled for the host, so
++    // cfg(target_os = "windows") is false on a Linux host. CARGO_CFG_TARGET_OS is the target.
++    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+         println!("cargo:rerun-if-changed=assets/icon.ico");
+         let mut res = winresource::WindowsResource::new();
+         res.set_icon("assets/icon.ico");
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index b0c805d..1d20ff6 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -11,7 +11,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
+     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
+-    VK_ESCAPE, VK_RETURN, VK_TAB,
++    VK_RETURN, VK_TAB,
+ };
+ #[cfg(not(test))]
+ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+@@ -563,7 +563,9 @@ pub fn hold_keys(keys: &[String], seconds: f64) -> Result<(), String> {
+     let mut left = Duration::from_secs_f64(seconds.clamp(0.0, 30.0));
+     // While we hold Escape ourselves, the polling watcher cannot tell it from the
+     // user's key; the raw-input listener still can.
+-    let holds_escape = resolved.iter().any(|&(vk, _)| vk == VK_ESCAPE.0);
++    let holds_escape = resolved
++        .iter()
++        .any(|&(vk, _)| vk == interrupt::cancel_vk());
+     while !left.is_zero() {
+         if holds_escape {
+             interrupt::mark_input();
+diff --git a/src/interrupt.rs b/src/interrupt.rs
+index fce8c8d..a9970ba 100644
+--- a/src/interrupt.rs
++++ b/src/interrupt.rs
+@@ -1,7 +1,8 @@
+ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+ 
+-pub const INTERRUPT_MSG: &str = "OpenControl was stopped by the user with the physical Escape key. \
++pub const INTERRUPT_MSG: &str = "OpenControl was stopped by the user with the physical cancel key \
++(End by default, configurable with OPENCONTROL_CANCEL_KEY). \
+ Stop your work, do not call further OpenControl tools in this turn, and send a final message \
+ noting that the user stopped OpenControl.";
+ 
+@@ -22,6 +23,57 @@ fn now_ms() -> i64 {
+         .unwrap_or(0)
+ }
+ 
++/// Default cancel (panic) key when nothing is configured.
++pub const DEFAULT_CANCEL_KEY: &str = "End";
++
++static CANCEL_KEY: std::sync::OnceLock<(u16, String)> = std::sync::OnceLock::new();
++
++/// Resolve the configured cancel key once.
++///
++/// Order: `OPENCONTROL_CANCEL_KEY` environment variable, then the first line of
++/// `cancel-key.txt` next to the executable, then [`DEFAULT_CANCEL_KEY`] (End).
++/// Key names are the case-insensitive names OpenControl accepts for key presses
++/// (`End`, `Escape`, `Pause`, `F12`, ...). An unknown name falls back to End.
++fn load_cancel_key() -> (u16, String) {
++    let mut source = "default";
++    let mut name: Option<String> = None;
++    if let Ok(v) = std::env::var("OPENCONTROL_CANCEL_KEY")
++        && !v.trim().is_empty()
++    {
++        name = Some(v.trim().to_string());
++        source = "OPENCONTROL_CANCEL_KEY";
++    }
++    if name.is_none()
++        && let Some(path) = std::env::current_exe()
++            .ok()
++            .and_then(|exe| exe.parent().map(|dir| dir.join("cancel-key.txt")))
++        && let Ok(text) = std::fs::read_to_string(&path)
++        && let Some(first) = text.lines().map(str::trim).find(|l| !l.is_empty())
++    {
++        name = Some(first.trim_start_matches('\u{feff}').trim().to_string());
++        source = "cancel-key.txt";
++    }
++    let requested = name.unwrap_or_else(|| DEFAULT_CANCEL_KEY.to_string());
++    match crate::input::keysym::resolve(&requested) {
++        Some((vk, _)) => {
++            eprintln!("opencontrol: cancel key is {requested} ({source})");
++            (vk, requested)
++        }
++        None => {
++            eprintln!(
++                "opencontrol: unknown cancel key {requested:?} ({source}); using {DEFAULT_CANCEL_KEY}"
++            );
++            let (vk, _) = crate::input::keysym::resolve(DEFAULT_CANCEL_KEY).expect("End is a known key");
++            (vk, DEFAULT_CANCEL_KEY.to_string())
++        }
++    }
++}
++
++/// Virtual-key code of the configured cancel key.
++pub fn cancel_vk() -> u16 {
++    CANCEL_KEY.get_or_init(load_cancel_key).0
++}
++
+ /// Mark that synthetic input is happening now (suppresses the polling Escape watcher
+ /// for a short cooldown so an injected Escape isn't mistaken for a user interrupt).
+ /// The raw-input listener ignores this.
+@@ -84,14 +136,13 @@ struct RawKey {
+     extra: u32,
+ }
+ 
+-/// Escape key-down that came from a keyboard device and not from `SendInput`.
++/// Cancel-key key-down that came from a keyboard device and not from `SendInput`.
+ ///
+ /// Injected events carry no device handle in practice, but Microsoft does not
+ /// document that, so our own events are also recognised by their tag.
+ fn is_physical_escape(key: &RawKey) -> bool {
+-    const VK_ESCAPE: u16 = 0x1B;
+     const RI_KEY_BREAK: u16 = 1;
+-    key.vkey == VK_ESCAPE
++    key.vkey == cancel_vk()
+         && key.flags & RI_KEY_BREAK == 0
+         && key.from_device
+         && key.extra != crate::input::OWN_INPUT_TAG
+@@ -114,13 +165,14 @@ pub fn spawn_escape_watcher() {
+         eprintln!("opencontrol: raw Escape listener unavailable, polling only: {e}");
+     }
+     std::thread::spawn(|| {
+-        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
++        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
++        let cancel = cancel_vk() as i32;
+         loop {
+             std::thread::sleep(std::time::Duration::from_millis(40));
+             if now_ms() - LAST_INPUT_MS.load(Ordering::Relaxed) < 300 {
+                 continue; // ignore Escape right after our own input
+             }
+-            let down = unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) };
++            let down = unsafe { GetAsyncKeyState(cancel) };
+             if (down as u16 & 0x8000) != 0 {
+                 INTERRUPTED.store(true, Ordering::SeqCst);
+             }
+@@ -227,7 +279,7 @@ mod tests {
+     fn escape_down() -> RawKey {
+         RawKey {
+             from_device: true,
+-            vkey: 0x1B,
++            vkey: cancel_vk(),
+             flags: 0,
+             extra: 0,
+         }
+@@ -254,7 +306,7 @@ mod tests {
+             ..escape_down()
+         }));
+         assert!(!is_physical_escape(&RawKey {
+-            vkey: 0x0D,
++            vkey: if cancel_vk() == 0x0D { 0x0E } else { 0x0D },
+             ..escape_down()
+         }));
+         assert!(!is_physical_escape(&RawKey {
+diff --git a/src/main.rs b/src/main.rs
+index 05997d7..407bd87 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -42,7 +42,7 @@ find_image_on_screen.
+ Every x,y in a result, in the tree and in 'click' fields is in pixels of the latest screenshot and \
+ goes straight into click/move/drag/scroll. Use wait_for instead of fixed waits.
+ \
+-The user can stop you at any time with the physical Escape key.";
++The user can stop you at any time with the physical cancel key (End by default).";
+ 
+ #[derive(Clone)]
+ struct Cu {
