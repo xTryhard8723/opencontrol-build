@@ -50,6 +50,10 @@ git apply "$HERE/build.rs.patch"
 # OPENCONTROL_CANCEL_KEY env var, or cancel-key.txt next to the exe.
 git apply "$HERE/cancel-key.patch"
 
+# Cancel only on a physical key press: keys injected by OpenControl itself
+# (for example Delete) never trip the cancel.
+git apply "$HERE/physical-cancel.patch"
+
 cargo +stable xwin build --release --locked --target "$TARGET"
 
 EXE="target/$TARGET/release/OpenControl.exe"

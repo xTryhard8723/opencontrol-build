@@ -10,7 +10,7 @@ and [NOTICE](NOTICE). It is not affiliated with or endorsed by the upstream auth
 
 ## Download
 
-Latest release (configurable cancel key, default **End**): https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-cancelkey-80189ad
+Latest release (configurable cancel key, default **End**; cancel only on a physical key press): https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-physical-cancel-80189ad
 
 | Asset | What it is |
 | --- | --- |
@@ -19,10 +19,10 @@ Latest release (configurable cancel key, default **End**): https://github.com/xT
 
 ```
 SHA256  OpenControl.exe
-644df003d7b8b5a9aad244b9e16a71841fd4a084ebec51ca0f16b245593356c6
+79e72c335387aa4d0e37e9a018cbd12f8903fd7ca4f5b079a86e00382a6f1b8a
 ```
 
-The previous release [v0.2.0-80189ad](https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-80189ad) is the same build without the cancel-key change, so its panic key is still Escape.
+Earlier releases: [v0.2.0-cancelkey-80189ad](https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-cancelkey-80189ad) has the configurable cancel key but can still cancel itself when OpenControl presses the cancel key (for example Delete). [v0.2.0-80189ad](https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-80189ad) is the same build without the cancel-key change, so its panic key is still Escape.
 
 ## Previous release contents (v0.2.0-80189ad)
 
@@ -88,6 +88,7 @@ cd OpenControl
 git checkout 80189ad9b65789b0f305c30baf434ea369b4cb9a
 git apply ../build.rs.patch
 git apply ../cancel-key.patch
+git apply ../physical-cancel.patch
 cargo xwin build --release --locked --target x86_64-pc-windows-msvc
 # result: target/x86_64-pc-windows-msvc/release/OpenControl.exe
 ```
@@ -106,6 +107,12 @@ The second change is [cancel-key.patch](cancel-key.patch), which makes the cance
 configurable with **End** as the default instead of upstream's fixed Escape. It touches
 `src/interrupt.rs`, `src/input/mod.rs` and `src/main.rs`; see [Cancel key](#cancel-key).
 [opencontrol-cancel-key.patch](opencontrol-cancel-key.patch) contains both changes in one file.
+
+The third change is [physical-cancel.patch](physical-cancel.patch): the cancel key counts only
+when physically pressed, never when OpenControl injects it (see
+[Only a physical key press cancels](#only-a-physical-key-press-cancels)).
+[opencontrol-physical-cancel.patch](opencontrol-physical-cancel.patch) contains all three changes
+in one file.
 
 The release profile is upstream's (`opt-level = "s"`, LTO, one codegen unit, stripped).
 
@@ -162,6 +169,23 @@ Names are case-insensitive and are the key names OpenControl already accepts for
 An unknown name is logged to stderr and End is used. On startup OpenControl writes the chosen key
 to stderr, for example `opencontrol: cancel key is End (default)`. Restart the MCP client after
 changing the setting.
+
+### Only a physical key press cancels
+
+The cancel key counts only when a person physically presses it. Keys that OpenControl itself
+sends (for example when the agent presses Delete and Delete is the cancel key) never cancel.
+
+- OpenControl listens for keyboard raw input. A raw-input cancel press counts only if it comes
+  from a keyboard device, does not carry OpenControl's own input tag, and does not arrive while
+  OpenControl is injecting input or within 1 second after it.
+- The polling fallback (`GetAsyncKeyState`) cannot tell a physical key from an injected one, so it
+  is used only when the raw-input listener is unavailable. Even then it ignores the cancel key
+  while OpenControl is injecting input (whole actions, including held keys and pauses between
+  events) and for 1 second afterwards.
+- Side effect: a physical cancel press made while OpenControl is injecting input, or within
+  1 second after it, can be ignored. Press the key again once the action is over.
+- For diagnosis, stderr shows `cancel key pressed (physical key, raw input)` or
+  `cancel key press ignored because OpenControl was injecting input`.
 
 Notes:
 - Use a single key, not a combination such as `ctrl+end`.
@@ -230,13 +254,13 @@ Set `"disabled": true` to turn the server off without removing it.
 
 - `file`: `PE32+ executable for MS Windows 6.00 (console), x86-64`. The icon and version resources are embedded.
 - Under Wine 10.0 on Linux, the server answered an MCP `initialize` request (protocol 2025-06-18)
-  and `tools/list` returned 56 tools.
-- Cancel-key selection, checked from the startup log line under Wine:
-  - nothing configured: `cancel key is End (default)`
-  - `OPENCONTROL_CANCEL_KEY=Escape`: `cancel key is Escape (OPENCONTROL_CANCEL_KEY)`
-  - `OPENCONTROL_CANCEL_KEY=Pause`: `cancel key is Pause (OPENCONTROL_CANCEL_KEY)`
-  - `OPENCONTROL_CANCEL_KEY=NoSuchKey`: falls back to End with a warning
-  - `cancel-key.txt` containing `Escape` (with a UTF-8 BOM): `cancel key is Escape (cancel-key.txt)`
-  - both set (`F12` in the environment, `Escape` in the file): the environment variable wins
-- Not tested: real Windows, actually pressing End or another cancel key, UI Automation, screen
-  capture, OCR, and connecting from OpenCode on a corporate PC.
+  and `tools/list` returned 56 tools. The startup log showed `cancel key is End (default)`, and
+  `cancel key is Delete (OPENCONTROL_CANCEL_KEY)` with `OPENCONTROL_CANCEL_KEY=Delete`.
+- The crate's unit tests were compiled for Windows and run under Wine: 118 passed. The new test
+  `cancel_is_ignored_while_opencontrol_injects_input_and_shortly_after` passed, as did the other
+  cancel-key tests. Three `system::sys` process tests failed under Wine; they test child-process
+  handling, not input.
+- Cancel-key selection (default End, environment variable, `cancel-key.txt`, unknown names) was
+  checked under Wine for the previous release.
+- Not tested: real Windows, actually pressing the cancel key, OpenControl injecting the cancel key
+  on real Windows, UI Automation, screen capture, OCR, and connecting from OpenCode.

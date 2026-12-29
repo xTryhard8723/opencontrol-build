@@ -1,0 +1,420 @@
+diff --git a/build.rs b/build.rs
+index 18bef01..7ab9154 100644
+--- a/build.rs
++++ b/build.rs
+@@ -1,6 +1,7 @@
+ fn main() {
+-    #[cfg(target_os = "windows")]
+-    {
++    // Patched for cross-compilation: a build script is compiled for the host, so
++    // cfg(target_os = "windows") is false on a Linux host. CARGO_CFG_TARGET_OS is the target.
++    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+         println!("cargo:rerun-if-changed=assets/icon.ico");
+         let mut res = winresource::WindowsResource::new();
+         res.set_icon("assets/icon.ico");
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index b0c805d..03559b6 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -11,7 +11,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
+     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
+-    VK_ESCAPE, VK_RETURN, VK_TAB,
++    VK_RETURN, VK_TAB,
+ };
+ #[cfg(not(test))]
+ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+@@ -54,6 +54,8 @@ fn release_if_interrupted() {
+ /// Release every mouse button that an earlier `mouse_button("down")` left pressed.
+ /// Call this when an interrupt ends the session's work.
+ pub fn release_held_buttons() {
++    // Covers the whole action, including keys held down and pauses between events.
++    let _synthetic = interrupt::synthetic_input();
+     let down = BUTTONS_DOWN.swap(0, Ordering::SeqCst);
+     for button in [Button::Left, Button::Right, Button::Middle] {
+         if down & button.bit() != 0
+@@ -83,8 +85,15 @@ impl From<Short> for String {
+     }
+ }
+ 
+-#[cfg(not(test))]
++/// Every injected event is marked as OpenControl's own input for its duration and a
++/// short grace period, so the cancel-key watchers never mistake it for the user.
+ fn insert(inputs: &[INPUT]) -> Result<(), Short> {
++    let _synthetic = interrupt::synthetic_input();
++    insert_raw(inputs)
++}
++
++#[cfg(not(test))]
++fn insert_raw(inputs: &[INPUT]) -> Result<(), Short> {
+     let (inserted, code) = unsafe {
+         let n = SendInput(inputs, std::mem::size_of::<INPUT>() as i32) as usize;
+         (
+@@ -108,7 +117,11 @@ fn insert(inputs: &[INPUT]) -> Result<(), Short> {
+ 
+ // Unit tests record events here instead of sending them to Windows.
+ #[cfg(test)]
+-use tests::{cursor_pos, insert};
++use tests::cursor_pos;
++#[cfg(test)]
++fn insert_raw(inputs: &[INPUT]) -> Result<(), Short> {
++    tests::insert(inputs)
++}
+ 
+ fn send(input: INPUT) -> Result<(), String> {
+     insert(&[input]).map_err(String::from)
+@@ -117,6 +130,8 @@ fn send(input: INPUT) -> Result<(), String> {
+ /// Send a mouse event that does nothing: no movement, button or wheel. It makes
+ /// OpenControl the source of the last input, which lets it change the foreground window.
+ pub fn claim_last_input() -> Result<(), String> {
++    // Covers the whole action, including keys held down and pauses between events.
++    let _synthetic = interrupt::synthetic_input();
+     send(INPUT {
+         r#type: INPUT_MOUSE,
+         ..Default::default()
+@@ -224,6 +239,8 @@ fn key_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+ 
+ /// Move the cursor to an absolute virtual-desktop pixel using normalized coords.
+ pub fn move_abs(x: i32, y: i32) -> Result<(), String> {
++    // Covers the whole action, including keys held down and pauses between events.
++    let _synthetic = interrupt::synthetic_input();
+     proceed()?;
+     let (xv, yv, cx, cy) = virtual_screen();
+     let cx = (cx - 1).max(1);
+@@ -323,6 +340,8 @@ impl Button {
+ 
+ /// Click at an absolute screen pixel (cursor eases to the target first).
+ pub fn click(x: i32, y: i32, button: &str, count: u32) -> Result<(), String> {
++    // Covers the whole action, including keys held down and pauses between events.
++    let _synthetic = interrupt::synthetic_input();
+     interrupt::mark_input();
+     move_smooth(x, y)?;
+     let events = Button::parse(button).events();
+@@ -339,6 +358,8 @@ pub fn click(x: i32, y: i32, button: &str, count: u32) -> Result<(), String> {
+ /// Press-drag-release from one absolute screen pixel to another. If interrupted, the
+ /// button is released where the cursor is at that moment.
+ pub fn drag(from: (i32, i32), to: (i32, i32), button: &str) -> Result<(), String> {
++    // Covers the whole action, including keys held down and pauses between events.
++    let _synthetic = interrupt::synthetic_input();
+     interrupt::mark_input();
+     jump(from.0, from.1)?;
+     let mut held = Held::default();
+@@ -357,6 +378,8 @@ pub fn drag(from: (i32, i32), to: (i32, i32), button: &str) -> Result<(), String
+ /// Scroll wheel at an absolute screen pixel. Deltas are in wheel notches; positive is
+ /// down and right.
+ pub fn scroll(x: i32, y: i32, scroll_x: i32, scroll_y: i32) -> Result<(), String> {
++    // Covers the whole action, including keys held down and pauses between events.
++    let _synthetic = interrupt::synthetic_input();
+     interrupt::mark_input();
+     jump(x, y)?;
+     for (notches, wheel) in [
+@@ -419,6 +442,8 @@ fn char_events(c: char) -> Vec<(INPUT, INPUT)> {
+ /// A small delay is a reliability fallback for apps that drop characters from a
+ /// fast `SendInput` burst (some Electron / web views debounce keystrokes).
+ pub fn type_text_paced(text: &str, per_key_delay_ms: u64) -> Result<(), String> {
++    // Covers the whole action, including keys held down and pauses between events.
++    let _synthetic = interrupt::synthetic_input();
+     interrupt::mark_input();
+     let text = text.replace("\r\n", "\n").replace('\r', "\n");
+     let delay = Duration::from_millis(per_key_delay_ms);
+@@ -498,6 +523,8 @@ fn parse_chord(spec: &str) -> Result<Vec<ChordStep>, String> {
+ 
+ /// Press a `+`-separated chord such as `Control_L+Shift_L+period`.
+ pub fn press_chord(spec: &str) -> Result<(), String> {
++    // Covers the whole action, including keys held down and pauses between events.
++    let _synthetic = interrupt::synthetic_input();
+     interrupt::mark_input();
+     let steps = parse_chord(spec)?;
+     let mut modifiers = Held::default();
+@@ -523,6 +550,8 @@ pub fn press_chord(spec: &str) -> Result<(), String> {
+ /// Press or release a single mouse button (optionally moving to a point first),
+ /// for composing custom press-hold-release sequences.
+ pub fn mouse_button(action: &str, button: &str, at: Option<(i32, i32)>) -> Result<(), String> {
++    // Covers the whole action, including keys held down and pauses between events.
++    let _synthetic = interrupt::synthetic_input();
+     interrupt::mark_input();
+     let press = match action.trim().to_ascii_lowercase().as_str() {
+         "down" | "press" => true,
+@@ -546,6 +575,8 @@ pub fn mouse_button(action: &str, button: &str, at: Option<(i32, i32)>) -> Resul
+ 
+ /// Hold a set of keys down for `seconds`, then release in reverse order.
+ pub fn hold_keys(keys: &[String], seconds: f64) -> Result<(), String> {
++    // Covers the whole action, including keys held down and pauses between events.
++    let _synthetic = interrupt::synthetic_input();
+     interrupt::mark_input();
+     if seconds.is_nan() {
+         return Err("seconds must be a number".into());
+@@ -561,13 +592,9 @@ pub fn hold_keys(keys: &[String], seconds: f64) -> Result<(), String> {
+         pause()?;
+     }
+     let mut left = Duration::from_secs_f64(seconds.clamp(0.0, 30.0));
+-    // While we hold Escape ourselves, the polling watcher cannot tell it from the
+-    // user's key; the raw-input listener still can.
+-    let holds_escape = resolved.iter().any(|&(vk, _)| vk == VK_ESCAPE.0);
++    // The synthetic-input guard above stays alive for the whole hold, so a held
++    // cancel key injected here is never mistaken for the user's press.
+     while !left.is_zero() {
+-        if holds_escape {
+-            interrupt::mark_input();
+-        }
+         let slice = left.min(Duration::from_millis(100));
+         wait(slice)?;
+         left -= slice;
+diff --git a/src/interrupt.rs b/src/interrupt.rs
+index fce8c8d..53282fc 100644
+--- a/src/interrupt.rs
++++ b/src/interrupt.rs
+@@ -1,7 +1,8 @@
+-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+ 
+-pub const INTERRUPT_MSG: &str = "OpenControl was stopped by the user with the physical Escape key. \
++pub const INTERRUPT_MSG: &str = "OpenControl was stopped by the user with the physical cancel key \
++(End by default, configurable with OPENCONTROL_CANCEL_KEY). \
+ Stop your work, do not call further OpenControl tools in this turn, and send a final message \
+ noting that the user stopped OpenControl.";
+ 
+@@ -22,6 +23,92 @@ fn now_ms() -> i64 {
+         .unwrap_or(0)
+ }
+ 
++/// Default cancel (panic) key when nothing is configured.
++pub const DEFAULT_CANCEL_KEY: &str = "End";
++
++static CANCEL_KEY: std::sync::OnceLock<(u16, String)> = std::sync::OnceLock::new();
++
++/// Resolve the configured cancel key once.
++///
++/// Order: `OPENCONTROL_CANCEL_KEY` environment variable, then the first line of
++/// `cancel-key.txt` next to the executable, then [`DEFAULT_CANCEL_KEY`] (End).
++/// Key names are the case-insensitive names OpenControl accepts for key presses
++/// (`End`, `Escape`, `Pause`, `F12`, ...). An unknown name falls back to End.
++fn load_cancel_key() -> (u16, String) {
++    let mut source = "default";
++    let mut name: Option<String> = None;
++    if let Ok(v) = std::env::var("OPENCONTROL_CANCEL_KEY")
++        && !v.trim().is_empty()
++    {
++        name = Some(v.trim().to_string());
++        source = "OPENCONTROL_CANCEL_KEY";
++    }
++    if name.is_none()
++        && let Some(path) = std::env::current_exe()
++            .ok()
++            .and_then(|exe| exe.parent().map(|dir| dir.join("cancel-key.txt")))
++        && let Ok(text) = std::fs::read_to_string(&path)
++        && let Some(first) = text.lines().map(str::trim).find(|l| !l.is_empty())
++    {
++        name = Some(first.trim_start_matches('\u{feff}').trim().to_string());
++        source = "cancel-key.txt";
++    }
++    let requested = name.unwrap_or_else(|| DEFAULT_CANCEL_KEY.to_string());
++    match crate::input::keysym::resolve(&requested) {
++        Some((vk, _)) => {
++            eprintln!("opencontrol: cancel key is {requested} ({source})");
++            (vk, requested)
++        }
++        None => {
++            eprintln!(
++                "opencontrol: unknown cancel key {requested:?} ({source}); using {DEFAULT_CANCEL_KEY}"
++            );
++            let (vk, _) = crate::input::keysym::resolve(DEFAULT_CANCEL_KEY).expect("End is a known key");
++            (vk, DEFAULT_CANCEL_KEY.to_string())
++        }
++    }
++}
++
++/// Virtual-key code of the configured cancel key.
++pub fn cancel_vk() -> u16 {
++    CANCEL_KEY.get_or_init(load_cancel_key).0
++}
++
++/// How long after OpenControl's last injected event its input still counts as
++/// "in progress". Injected events reach the watchers asynchronously, and a key
++/// stays down between its press and release events.
++const SYNTHETIC_GRACE_MS: i64 = 1000;
++
++/// Number of OpenControl input actions (or single injected events) in progress.
++static SYNTHETIC_DEPTH: AtomicU32 = AtomicU32::new(0);
++/// Time of the last end of injected input.
++static SYNTHETIC_END_MS: AtomicI64 = AtomicI64::new(0);
++
++/// Held for as long as OpenControl injects input. While any guard is alive, and for
++/// [`SYNTHETIC_GRACE_MS`] afterwards, no watcher treats the cancel key as pressed,
++/// so keys injected by OpenControl itself can never cancel.
++pub struct SyntheticInput(());
++
++/// Start marking OpenControl's own input. Nests: guards can overlap.
++pub fn synthetic_input() -> SyntheticInput {
++    SYNTHETIC_DEPTH.fetch_add(1, Ordering::SeqCst);
++    SyntheticInput(())
++}
++
++impl Drop for SyntheticInput {
++    fn drop(&mut self) {
++        // Record the end time before lowering the depth, so there is no gap.
++        SYNTHETIC_END_MS.store(now_ms(), Ordering::SeqCst);
++        SYNTHETIC_DEPTH.fetch_sub(1, Ordering::SeqCst);
++    }
++}
++
++/// True while OpenControl is injecting input, or shortly after.
++pub fn synthetic_recent() -> bool {
++    SYNTHETIC_DEPTH.load(Ordering::SeqCst) > 0
++        || now_ms() - SYNTHETIC_END_MS.load(Ordering::SeqCst) < SYNTHETIC_GRACE_MS
++}
++
+ /// Mark that synthetic input is happening now (suppresses the polling Escape watcher
+ /// for a short cooldown so an injected Escape isn't mistaken for a user interrupt).
+ /// The raw-input listener ignores this.
+@@ -84,19 +171,44 @@ struct RawKey {
+     extra: u32,
+ }
+ 
+-/// Escape key-down that came from a keyboard device and not from `SendInput`.
++/// Cancel-key key-down that came from a keyboard device and not from `SendInput`.
+ ///
+ /// Injected events carry no device handle in practice, but Microsoft does not
+ /// document that, so our own events are also recognised by their tag.
+ fn is_physical_escape(key: &RawKey) -> bool {
+-    const VK_ESCAPE: u16 = 0x1B;
++    is_cancel_candidate(key) && !synthetic_recent()
++}
++
++/// A cancel-key press from a keyboard device that does not carry OpenControl's own
++/// input tag, ignoring whether OpenControl is injecting input right now.
++fn is_cancel_candidate(key: &RawKey) -> bool {
+     const RI_KEY_BREAK: u16 = 1;
+-    key.vkey == VK_ESCAPE
++    key.vkey == cancel_vk()
+         && key.flags & RI_KEY_BREAK == 0
+         && key.from_device
+         && key.extra != crate::input::OWN_INPUT_TAG
+ }
+ 
++/// Presses ignored because OpenControl was injecting input (diagnostics).
++static IGNORED_DURING_SYNTHETIC: AtomicU32 = AtomicU32::new(0);
++
++/// Decide whether a raw keyboard event trips the cancel, logging the reason when a
++/// cancel-key press is ignored.
++fn raw_event_cancels(key: &RawKey) -> bool {
++    if !is_cancel_candidate(key) {
++        return false;
++    }
++    if !is_physical_escape(key) {
++        let n = IGNORED_DURING_SYNTHETIC.fetch_add(1, Ordering::Relaxed) + 1;
++        eprintln!(
++            "opencontrol: cancel key press ignored because OpenControl was injecting input ({n} so far)"
++        );
++        return false;
++    }
++    eprintln!("opencontrol: cancel key pressed (physical key, raw input)");
++    true
++}
++
+ /// Start the physical-Escape watchers once (idempotent).
+ pub fn spawn_escape_watcher() {
+     if WATCHER_STARTED.swap(true, Ordering::SeqCst) {
+@@ -114,15 +226,22 @@ pub fn spawn_escape_watcher() {
+         eprintln!("opencontrol: raw Escape listener unavailable, polling only: {e}");
+     }
+     std::thread::spawn(|| {
+-        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
++        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
++        let cancel = cancel_vk() as i32;
+         loop {
+             std::thread::sleep(std::time::Duration::from_millis(40));
++            if raw_listener_active() {
++                continue; // raw input is the authority on physical presses
++            }
++            if synthetic_recent() {
++                continue; // never count keys injected by OpenControl itself
++            }
+             if now_ms() - LAST_INPUT_MS.load(Ordering::Relaxed) < 300 {
+                 continue; // ignore Escape right after our own input
+             }
+-            let down = unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) };
+-            if (down as u16 & 0x8000) != 0 {
+-                INTERRUPTED.store(true, Ordering::SeqCst);
++            let down = unsafe { GetAsyncKeyState(cancel) };
++            if (down as u16 & 0x8000) != 0 && !INTERRUPTED.swap(true, Ordering::SeqCst) {
++                eprintln!("opencontrol: cancel key seen down (polling fallback, raw input unavailable)");
+             }
+         }
+     });
+@@ -169,7 +288,7 @@ fn listen_raw_input() -> windows::core::Result<()> {
+         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+             if msg.message == WM_INPUT
+                 && let Some(key) = read_raw_key(HRAWINPUT(msg.lParam.0 as *mut _))
+-                && is_physical_escape(&key)
++                && raw_event_cancels(&key)
+             {
+                 INTERRUPTED.store(true, Ordering::SeqCst);
+             }
+@@ -227,7 +346,7 @@ mod tests {
+     fn escape_down() -> RawKey {
+         RawKey {
+             from_device: true,
+-            vkey: 0x1B,
++            vkey: cancel_vk(),
+             flags: 0,
+             extra: 0,
+         }
+@@ -254,7 +373,7 @@ mod tests {
+             ..escape_down()
+         }));
+         assert!(!is_physical_escape(&RawKey {
+-            vkey: 0x0D,
++            vkey: if cancel_vk() == 0x0D { 0x0E } else { 0x0D },
+             ..escape_down()
+         }));
+         assert!(!is_physical_escape(&RawKey {
+@@ -269,6 +388,33 @@ mod tests {
+         assert!(is_physical_escape(&escape_down()));
+     }
+ 
++    #[test]
++    fn cancel_is_ignored_while_opencontrol_injects_input_and_shortly_after() {
++        let _lock = test_lock();
++        {
++            let _outer = synthetic_input();
++            {
++                let _inner = synthetic_input();
++                assert!(!is_physical_escape(&escape_down()));
++                assert!(!raw_event_cancels(&escape_down()));
++            }
++            // Still inside the outer action.
++            assert!(!is_physical_escape(&escape_down()));
++        }
++        // Grace period right after the action.
++        assert!(synthetic_recent());
++        assert!(!is_physical_escape(&escape_down()));
++        // Our own tag is never a candidate, whatever the timing.
++        assert!(!is_cancel_candidate(&RawKey {
++            extra: crate::input::OWN_INPUT_TAG,
++            ..escape_down()
++        }));
++        // Once the grace period has passed, a physical press counts again.
++        SYNTHETIC_END_MS.store(now_ms() - SYNTHETIC_GRACE_MS - 1, Ordering::SeqCst);
++        assert!(!synthetic_recent());
++        assert!(is_physical_escape(&escape_down()));
++    }
++
+     #[test]
+     fn check_does_not_consume() {
+         let _lock = test_lock();
+diff --git a/src/main.rs b/src/main.rs
+index 05997d7..407bd87 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -42,7 +42,7 @@ find_image_on_screen.
+ Every x,y in a result, in the tree and in 'click' fields is in pixels of the latest screenshot and \
+ goes straight into click/move/drag/scroll. Use wait_for instead of fixed waits.
+ \
+-The user can stop you at any time with the physical Escape key.";
++The user can stop you at any time with the physical cancel key (End by default).";
+ 
+ #[derive(Clone)]
+ struct Cu {
