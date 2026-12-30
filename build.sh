@@ -54,6 +54,10 @@ git apply "$HERE/cancel-key.patch"
 # (for example Delete) never trip the cancel.
 git apply "$HERE/physical-cancel.patch"
 
+# Double-press cancel (default), low-level keyboard hook, idle handling and
+# diagnostic log.
+git apply "$HERE/double-cancel.patch"
+
 cargo +stable xwin build --release --locked --target "$TARGET"
 
 EXE="target/$TARGET/release/OpenControl.exe"

@@ -37,7 +37,8 @@ Modifications to the upstream source
   src/main.rs: the server instructions tell the agent the user can stop it with
   the physical cancel key (End by default).
 
-3. Cancel only on a physical key press (see physical-cancel.patch):
+3. Cancel only on a physical key press (see physical-cancel.patch);
+   superseded in the current build by change 4:
 
   src/interrupt.rs: while the raw-input listener is active, the GetAsyncKeyState
   polling fallback no longer trips the cancel; polling is used only when raw
@@ -50,16 +51,33 @@ Modifications to the upstream source
   (click, drag, scroll, move, typing, chords, held keys, mouse buttons), is marked
   as OpenControl's own input while it runs, including held keys and pauses.
 
+4. Double-press cancel and distinguishing injected input (see double-cancel.patch),
+   modified 2026-12-30:
+
+  src/interrupt.rs: the cancel key is watched with a low-level keyboard hook that
+  distinguishes injected from physical key events; raw input and polling are
+  fallbacks. By default two physical presses within 1.5 seconds are needed
+  (configurable: double, single, hold). Pressing the cancel key counts during tool
+  calls and for a configurable time afterwards (default 60 seconds). The blanket
+  suppression during all input actions is removed; only OpenControl's own presses
+  of the cancel key are specifically suppressed. Cancel-related events are written
+  by a background thread to %LOCALAPPDATA%\OpenControl\cancel.log.
+  src/input/mod.rs: reports to the cancel watcher when OpenControl itself presses
+  or releases a key.
+  src/main.rs: marks the duration of each tool call.
+
 Corresponding source
 --------------------
 The complete corresponding source for the distributed binary is:
   - upstream source at the commit above:
     https://github.com/JoshuaALawrence/OpenControl/tree/80189ad9b65789b0f305c30baf434ea369b4cb9a
-  - plus build.rs.patch, cancel-key.patch and physical-cancel.patch from
-    this repository (or opencontrol-physical-cancel.patch, which contains all three)
+  - plus build.rs.patch, cancel-key.patch, physical-cancel.patch and
+    double-cancel.patch from this repository (or opencontrol-double-cancel.patch,
+    which contains all four)
   - the source archive OpenControl-src-80189ad-patched.tar.gz attached to the
     v0.2.0-80189ad release (upstream commit with build.rs.patch applied only);
-    for the current build, apply cancel-key.patch and physical-cancel.patch on top of it
+    for the current build, apply cancel-key.patch, physical-cancel.patch and
+    double-cancel.patch on top of it
   - the build script build.sh in this repository
 
 This build is not affiliated with or endorsed by the upstream author.

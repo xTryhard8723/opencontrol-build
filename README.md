@@ -10,7 +10,7 @@ and [NOTICE](NOTICE). It is not affiliated with or endorsed by the upstream auth
 
 ## Download
 
-Latest release (configurable cancel key, default **End**; cancel only on a physical key press): https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-physical-cancel-80189ad
+Latest release (configurable cancel key, default **End**; press it twice to cancel): https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-double-cancel-80189ad
 
 | Asset | What it is |
 | --- | --- |
@@ -19,10 +19,10 @@ Latest release (configurable cancel key, default **End**; cancel only on a physi
 
 ```
 SHA256  OpenControl.exe
-79e72c335387aa4d0e37e9a018cbd12f8903fd7ca4f5b079a86e00382a6f1b8a
+18337990a611f638634ceb3aaed6e7cbad47d3cfee08e38bc91fe2cbe4332c0c
 ```
 
-Earlier releases: [v0.2.0-cancelkey-80189ad](https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-cancelkey-80189ad) has the configurable cancel key but can still cancel itself when OpenControl presses the cancel key (for example Delete). [v0.2.0-80189ad](https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-80189ad) is the same build without the cancel-key change, so its panic key is still Escape.
+Earlier releases: [v0.2.0-physical-cancel-80189ad](https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-physical-cancel-80189ad) cancels on a single press and ignores the cancel key while OpenControl is sending any input. [v0.2.0-cancelkey-80189ad](https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-cancelkey-80189ad) has the configurable cancel key but can still cancel itself when OpenControl presses the cancel key (for example Delete). [v0.2.0-80189ad](https://github.com/xTryhard8723/opencontrol-build/releases/tag/v0.2.0-80189ad) is the same build without the cancel-key change, so its panic key is still Escape.
 
 ## Previous release contents (v0.2.0-80189ad)
 
@@ -89,6 +89,7 @@ git checkout 80189ad9b65789b0f305c30baf434ea369b4cb9a
 git apply ../build.rs.patch
 git apply ../cancel-key.patch
 git apply ../physical-cancel.patch
+git apply ../double-cancel.patch
 cargo xwin build --release --locked --target x86_64-pc-windows-msvc
 # result: target/x86_64-pc-windows-msvc/release/OpenControl.exe
 ```
@@ -108,11 +109,15 @@ configurable with **End** as the default instead of upstream's fixed Escape. It 
 `src/interrupt.rs`, `src/input/mod.rs` and `src/main.rs`; see [Cancel key](#cancel-key).
 [opencontrol-cancel-key.patch](opencontrol-cancel-key.patch) contains both changes in one file.
 
-The third change is [physical-cancel.patch](physical-cancel.patch): the cancel key counts only
-when physically pressed, never when OpenControl injects it (see
-[Only a physical key press cancels](#only-a-physical-key-press-cancels)).
-[opencontrol-physical-cancel.patch](opencontrol-physical-cancel.patch) contains all three changes
-in one file.
+The third change is [physical-cancel.patch](physical-cancel.patch), the cancel-key handling of the
+earlier v0.2.0-physical-cancel-80189ad release.
+
+The fourth change is [double-cancel.patch](double-cancel.patch), which replaces that handling: by
+default the user presses the cancel key twice, injected keys are told apart from physical ones,
+and cancel-key events are written to a diagnostic log (see
+[How to stop OpenControl](#how-to-stop-opencontrol)).
+[opencontrol-double-cancel.patch](opencontrol-double-cancel.patch) contains all four changes in one
+file and applies directly to the upstream commit.
 
 The release profile is upstream's (`opt-level = "s"`, LTO, one codegen unit, stripped).
 
@@ -136,7 +141,7 @@ The release profile is upstream's (`opt-level = "s"`, LTO, one codegen unit, str
 5. Windows does not let a normal-privilege process send input to windows of programs running
    as administrator. Controlling such an elevated window would require running the MCP client
    elevated too; everything else works without admin rights.
-6. Pressing the physical **cancel key** stops the agent. In this build the default is **End** (upstream used Escape); see [Cancel key](#cancel-key) to change it.
+6. Pressing the physical **cancel key** twice within 1.5 seconds stops the agent. In this build the default is **End** (upstream used a single press of Escape); see [Cancel key](#cancel-key) to change it.
 7. Optional: hide chosen apps from the AI with `OPENCONTROL_BLOCK_EXE` / `OPENCONTROL_BLOCK_TITLE`
    or `%APPDATA%\OpenControl\blocklist.json`, and shorten the tool list with `OPENCONTROL_TOOLS`
    (see the upstream README).
@@ -170,22 +175,62 @@ An unknown name is logged to stderr and End is used. On startup OpenControl writ
 to stderr, for example `opencontrol: cancel key is End (default)`. Restart the MCP client after
 changing the setting.
 
+### How to stop OpenControl
+
+By default, press the cancel key **twice within 1.5 seconds**. One press does not stop anything,
+and holding the key down (auto-repeat) counts as a single press.
+
+- A cancel counts while a tool call is running and for 60 seconds after the last tool call ended,
+  so you can also stop the agent between tool calls. A cancel made between calls stops the next
+  tool call.
+- Cancel-key presses made while OpenControl is idle (no tool call for longer than that window) are
+  logged and ignored.
+- A stored cancel that no tool call picks up within that window expires.
+
 ### Only a physical key press cancels
 
-The cancel key counts only when a person physically presses it. Keys that OpenControl itself
-sends (for example when the agent presses Delete and Delete is the cancel key) never cancel.
+- OpenControl watches the cancel key with a low-level keyboard hook (`WH_KEYBOARD_LL`), which tells
+  physical key events apart from injected ones.
+- Injected cancel-key presses, from OpenControl or from other software, are ignored by default.
+  Presses of the cancel key sent by OpenControl itself are always ignored: OpenControl recognizes
+  its own input tag and ignores the cancel key while it is holding that key and for 300 ms after it
+  pressed or released it.
+- Other keys or mouse actions sent by OpenControl do not disable the cancel key. The blanket
+  suppression of the previous release, which ignored every cancel during any input action and for
+  1 second afterwards, has been removed.
+- If the keyboard hook cannot be installed, raw input is used instead; raw-input events without a
+  keyboard device count as injected. If raw input is also unavailable, polling
+  (`GetAsyncKeyState`) is used. Polling cannot tell physical keys from injected ones, apart from
+  ignoring the cancel key while OpenControl itself is pressing it. Only one of these watchers
+  decides at a time, so one press is never counted twice.
 
-- OpenControl listens for keyboard raw input. A raw-input cancel press counts only if it comes
-  from a keyboard device, does not carry OpenControl's own input tag, and does not arrive while
-  OpenControl is injecting input or within 1 second after it.
-- The polling fallback (`GetAsyncKeyState`) cannot tell a physical key from an injected one, so it
-  is used only when the raw-input listener is unavailable. Even then it ignores the cancel key
-  while OpenControl is injecting input (whole actions, including held keys and pauses between
-  events) and for 1 second afterwards.
-- Side effect: a physical cancel press made while OpenControl is injecting input, or within
-  1 second after it, can be ignored. Press the key again once the action is over.
-- For diagnosis, stderr shows `cancel key pressed (physical key, raw input)` or
-  `cancel key press ignored because OpenControl was injecting input`.
+### Configuration
+
+Every setting can be an environment variable or the first non-empty line of a text file in the same
+folder as `OpenControl.exe`. The environment variable takes precedence. Restart OpenControl (or
+your MCP client) after changing a setting.
+
+| Setting | Environment variable | File next to the exe | Default | Values |
+| --- | --- | --- | --- | --- |
+| Cancel key | `OPENCONTROL_CANCEL_KEY` | `cancel-key.txt` | `End` | Any key name listed above |
+| Cancel mode | `OPENCONTROL_CANCEL_MODE` | `cancel-mode.txt` | `double` | `double`: press twice within 1.5 seconds. `single`: one press (previous behavior). `hold`: hold the key for 1 second |
+| Active window between tool calls | `OPENCONTROL_CANCEL_IDLE_SECS` | `cancel-idle-secs.txt` | `60` | Non-negative number of whole seconds after the last tool call |
+| Accept injected cancel keys | `OPENCONTROL_CANCEL_ACCEPT_INJECTED` | `cancel-accept-injected.txt` | off | `1`, `true`, `yes` or `on` to count cancel-key presses injected by other software |
+
+Enable accepting injected cancel keys if you need the cancel key to work through remote desktop or
+a keyboard remapper that sends injected input. Presses sent by OpenControl itself are still ignored.
+
+### Diagnostic log
+
+`%LOCALAPPDATA%\OpenControl\cancel.log`, for example
+`C:\Users\<you>\AppData\Local\OpenControl\cancel.log`. If `LOCALAPPDATA` is not set, the log is
+written to `cancel.log` next to the exe.
+
+The log records only cancel-related events, never other keystrokes: the settings at startup,
+whether the keyboard hook was installed, and each cancel-key press with its source, key code, scan
+code, flags, whether it was injected, whether it carried OpenControl's own input tag, the device
+(when known), whether a tool was running, and why the press was counted or ignored. Timestamps are
+Unix time. The log is rotated at about 1 MB and is written by a background thread.
 
 Notes:
 - Use a single key, not a combination such as `ctrl+end`.
@@ -202,7 +247,8 @@ Example for OpenCode v2, keeping End explicitly:
         "type": "local",
         "command": ["C:\\Users\\<you>\\tools\\opencontrol\\OpenControl.exe"],
         "environment": {
-          "OPENCONTROL_CANCEL_KEY": "End"
+          "OPENCONTROL_CANCEL_KEY": "End",
+          "OPENCONTROL_CANCEL_MODE": "double"
         }
       }
     }
@@ -254,13 +300,14 @@ Set `"disabled": true` to turn the server off without removing it.
 
 - `file`: `PE32+ executable for MS Windows 6.00 (console), x86-64`. The icon and version resources are embedded.
 - Under Wine 10.0 on Linux, the server answered an MCP `initialize` request (protocol 2025-06-18)
-  and `tools/list` returned 56 tools. The startup log showed `cancel key is End (default)`, and
-  `cancel key is Delete (OPENCONTROL_CANCEL_KEY)` with `OPENCONTROL_CANCEL_KEY=Delete`.
-- The crate's unit tests were compiled for Windows and run under Wine: 118 passed. The new test
-  `cancel_is_ignored_while_opencontrol_injects_input_and_shortly_after` passed, as did the other
-  cancel-key tests. Three `system::sys` process tests failed under Wine; they test child-process
-  handling, not input.
-- Cancel-key selection (default End, environment variable, `cancel-key.txt`, unknown names) was
-  checked under Wine for the previous release.
-- Not tested: real Windows, actually pressing the cancel key, OpenControl injecting the cancel key
-  on real Windows, UI Automation, screen capture, OCR, and connecting from OpenCode.
+  and `tools/list` returned 56 tools. The default cancel key was End in double-press mode, the
+  low-level keyboard hook was installed, and the startup entries were written to the diagnostic log.
+- The crate's library unit tests were compiled for Windows and run under Wine: 121 passed,
+  including all cancel-key and input tests. The cancel-key tests cover single versus double press,
+  auto-repeat, ignored injected presses, ignored presses while idle, and cancelling while
+  OpenControl sends other keys. Three `system::sys` process tests failed under Wine; they test
+  child-process handling, not input.
+- Not tested: real Windows, actually pressing the cancel key, injected input or remote desktop on
+  real Windows, whether the keyboard hook stays installed under load, UI Automation, screen
+  capture, OCR, and connecting from OpenCode. The cause of the unexpected cancels reported with
+  earlier releases was not confirmed; the diagnostic log is there to show what triggers a cancel.

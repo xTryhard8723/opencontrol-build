@@ -1,0 +1,1143 @@
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 03559b6..f0beb00 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -54,8 +54,6 @@ fn release_if_interrupted() {
+ /// Release every mouse button that an earlier `mouse_button("down")` left pressed.
+ /// Call this when an interrupt ends the session's work.
+ pub fn release_held_buttons() {
+-    // Covers the whole action, including keys held down and pauses between events.
+-    let _synthetic = interrupt::synthetic_input();
+     let down = BUTTONS_DOWN.swap(0, Ordering::SeqCst);
+     for button in [Button::Left, Button::Right, Button::Middle] {
+         if down & button.bit() != 0
+@@ -85,10 +83,17 @@ impl From<Short> for String {
+     }
+ }
+ 
+-/// Every injected event is marked as OpenControl's own input for its duration and a
+-/// short grace period, so the cancel-key watchers never mistake it for the user.
++/// Send input events, telling the cancel-key watcher when OpenControl itself presses
++/// or releases the cancel key, so that press is never mistaken for the user's.
+ fn insert(inputs: &[INPUT]) -> Result<(), Short> {
+-    let _synthetic = interrupt::synthetic_input();
++    for input in inputs {
++        if input.r#type == INPUT_KEYBOARD {
++            let ki = unsafe { input.Anonymous.ki };
++            if !ki.dwFlags.contains(KEYEVENTF_UNICODE) {
++                interrupt::note_own_key(ki.wVk.0, ki.dwFlags.contains(KEYEVENTF_KEYUP));
++            }
++        }
++    }
+     insert_raw(inputs)
+ }
+ 
+@@ -130,8 +135,6 @@ fn send(input: INPUT) -> Result<(), String> {
+ /// Send a mouse event that does nothing: no movement, button or wheel. It makes
+ /// OpenControl the source of the last input, which lets it change the foreground window.
+ pub fn claim_last_input() -> Result<(), String> {
+-    // Covers the whole action, including keys held down and pauses between events.
+-    let _synthetic = interrupt::synthetic_input();
+     send(INPUT {
+         r#type: INPUT_MOUSE,
+         ..Default::default()
+@@ -239,8 +242,6 @@ fn key_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+ 
+ /// Move the cursor to an absolute virtual-desktop pixel using normalized coords.
+ pub fn move_abs(x: i32, y: i32) -> Result<(), String> {
+-    // Covers the whole action, including keys held down and pauses between events.
+-    let _synthetic = interrupt::synthetic_input();
+     proceed()?;
+     let (xv, yv, cx, cy) = virtual_screen();
+     let cx = (cx - 1).max(1);
+@@ -340,8 +341,6 @@ impl Button {
+ 
+ /// Click at an absolute screen pixel (cursor eases to the target first).
+ pub fn click(x: i32, y: i32, button: &str, count: u32) -> Result<(), String> {
+-    // Covers the whole action, including keys held down and pauses between events.
+-    let _synthetic = interrupt::synthetic_input();
+     interrupt::mark_input();
+     move_smooth(x, y)?;
+     let events = Button::parse(button).events();
+@@ -358,8 +357,6 @@ pub fn click(x: i32, y: i32, button: &str, count: u32) -> Result<(), String> {
+ /// Press-drag-release from one absolute screen pixel to another. If interrupted, the
+ /// button is released where the cursor is at that moment.
+ pub fn drag(from: (i32, i32), to: (i32, i32), button: &str) -> Result<(), String> {
+-    // Covers the whole action, including keys held down and pauses between events.
+-    let _synthetic = interrupt::synthetic_input();
+     interrupt::mark_input();
+     jump(from.0, from.1)?;
+     let mut held = Held::default();
+@@ -378,8 +375,6 @@ pub fn drag(from: (i32, i32), to: (i32, i32), button: &str) -> Result<(), String
+ /// Scroll wheel at an absolute screen pixel. Deltas are in wheel notches; positive is
+ /// down and right.
+ pub fn scroll(x: i32, y: i32, scroll_x: i32, scroll_y: i32) -> Result<(), String> {
+-    // Covers the whole action, including keys held down and pauses between events.
+-    let _synthetic = interrupt::synthetic_input();
+     interrupt::mark_input();
+     jump(x, y)?;
+     for (notches, wheel) in [
+@@ -442,8 +437,6 @@ fn char_events(c: char) -> Vec<(INPUT, INPUT)> {
+ /// A small delay is a reliability fallback for apps that drop characters from a
+ /// fast `SendInput` burst (some Electron / web views debounce keystrokes).
+ pub fn type_text_paced(text: &str, per_key_delay_ms: u64) -> Result<(), String> {
+-    // Covers the whole action, including keys held down and pauses between events.
+-    let _synthetic = interrupt::synthetic_input();
+     interrupt::mark_input();
+     let text = text.replace("\r\n", "\n").replace('\r', "\n");
+     let delay = Duration::from_millis(per_key_delay_ms);
+@@ -523,8 +516,6 @@ fn parse_chord(spec: &str) -> Result<Vec<ChordStep>, String> {
+ 
+ /// Press a `+`-separated chord such as `Control_L+Shift_L+period`.
+ pub fn press_chord(spec: &str) -> Result<(), String> {
+-    // Covers the whole action, including keys held down and pauses between events.
+-    let _synthetic = interrupt::synthetic_input();
+     interrupt::mark_input();
+     let steps = parse_chord(spec)?;
+     let mut modifiers = Held::default();
+@@ -550,8 +541,6 @@ pub fn press_chord(spec: &str) -> Result<(), String> {
+ /// Press or release a single mouse button (optionally moving to a point first),
+ /// for composing custom press-hold-release sequences.
+ pub fn mouse_button(action: &str, button: &str, at: Option<(i32, i32)>) -> Result<(), String> {
+-    // Covers the whole action, including keys held down and pauses between events.
+-    let _synthetic = interrupt::synthetic_input();
+     interrupt::mark_input();
+     let press = match action.trim().to_ascii_lowercase().as_str() {
+         "down" | "press" => true,
+@@ -575,8 +564,6 @@ pub fn mouse_button(action: &str, button: &str, at: Option<(i32, i32)>) -> Resul
+ 
+ /// Hold a set of keys down for `seconds`, then release in reverse order.
+ pub fn hold_keys(keys: &[String], seconds: f64) -> Result<(), String> {
+-    // Covers the whole action, including keys held down and pauses between events.
+-    let _synthetic = interrupt::synthetic_input();
+     interrupt::mark_input();
+     if seconds.is_nan() {
+         return Err("seconds must be a number".into());
+@@ -592,8 +579,8 @@ pub fn hold_keys(keys: &[String], seconds: f64) -> Result<(), String> {
+         pause()?;
+     }
+     let mut left = Duration::from_secs_f64(seconds.clamp(0.0, 30.0));
+-    // The synthetic-input guard above stays alive for the whole hold, so a held
+-    // cancel key injected here is never mistaken for the user's press.
++    // A held cancel key injected here is recognised by OpenControl's own input
++    // tracking (note_own_key) and never counted as the user's press.
+     while !left.is_zero() {
+         let slice = left.min(Duration::from_millis(100));
+         wait(slice)?;
+diff --git a/src/interrupt.rs b/src/interrupt.rs
+index 53282fc..e5cd5e2 100644
+--- a/src/interrupt.rs
++++ b/src/interrupt.rs
+@@ -1,4 +1,5 @@
+ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
++use std::sync::Mutex;
+ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+ 
+ pub const INTERRUPT_MSG: &str = "OpenControl was stopped by the user with the physical cancel key \
+@@ -15,6 +16,7 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+ static LAST_INPUT_MS: AtomicI64 = AtomicI64::new(0);
+ static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
+ static RAW_ACTIVE: AtomicBool = AtomicBool::new(false);
++static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
+ 
+ fn now_ms() -> i64 {
+     SystemTime::now()
+@@ -23,11 +25,32 @@ fn now_ms() -> i64 {
+         .unwrap_or(0)
+ }
+ 
++// ---- cancel key -------------------------------------------------------------
++
+ /// Default cancel (panic) key when nothing is configured.
+ pub const DEFAULT_CANCEL_KEY: &str = "End";
+ 
+ static CANCEL_KEY: std::sync::OnceLock<(u16, String)> = std::sync::OnceLock::new();
+ 
++/// Read a setting: environment variable first, then the first non-empty line of
++/// `<file>` next to the executable.
++fn setting(var: &str, file: &str) -> Option<(String, &'static str)> {
++    if let Ok(v) = std::env::var(var)
++        && !v.trim().is_empty()
++    {
++        return Some((v.trim().to_string(), "environment"));
++    }
++    let path = std::env::current_exe()
++        .ok()
++        .and_then(|exe| exe.parent().map(|dir| dir.join(file)))?;
++    let text = std::fs::read_to_string(&path).ok()?;
++    let first = text.lines().map(str::trim).find(|l| !l.is_empty())?;
++    Some((
++        first.trim_start_matches('\u{feff}').trim().to_string(),
++        "file",
++    ))
++}
++
+ /// Resolve the configured cancel key once.
+ ///
+ /// Order: `OPENCONTROL_CANCEL_KEY` environment variable, then the first line of
+@@ -35,25 +58,8 @@ static CANCEL_KEY: std::sync::OnceLock<(u16, String)> = std::sync::OnceLock::new
+ /// Key names are the case-insensitive names OpenControl accepts for key presses
+ /// (`End`, `Escape`, `Pause`, `F12`, ...). An unknown name falls back to End.
+ fn load_cancel_key() -> (u16, String) {
+-    let mut source = "default";
+-    let mut name: Option<String> = None;
+-    if let Ok(v) = std::env::var("OPENCONTROL_CANCEL_KEY")
+-        && !v.trim().is_empty()
+-    {
+-        name = Some(v.trim().to_string());
+-        source = "OPENCONTROL_CANCEL_KEY";
+-    }
+-    if name.is_none()
+-        && let Some(path) = std::env::current_exe()
+-            .ok()
+-            .and_then(|exe| exe.parent().map(|dir| dir.join("cancel-key.txt")))
+-        && let Ok(text) = std::fs::read_to_string(&path)
+-        && let Some(first) = text.lines().map(str::trim).find(|l| !l.is_empty())
+-    {
+-        name = Some(first.trim_start_matches('\u{feff}').trim().to_string());
+-        source = "cancel-key.txt";
+-    }
+-    let requested = name.unwrap_or_else(|| DEFAULT_CANCEL_KEY.to_string());
++    let (requested, source) = setting("OPENCONTROL_CANCEL_KEY", "cancel-key.txt")
++        .unwrap_or_else(|| (DEFAULT_CANCEL_KEY.to_string(), "default"));
+     match crate::input::keysym::resolve(&requested) {
+         Some((vk, _)) => {
+             eprintln!("opencontrol: cancel key is {requested} ({source})");
+@@ -63,7 +69,8 @@ fn load_cancel_key() -> (u16, String) {
+             eprintln!(
+                 "opencontrol: unknown cancel key {requested:?} ({source}); using {DEFAULT_CANCEL_KEY}"
+             );
+-            let (vk, _) = crate::input::keysym::resolve(DEFAULT_CANCEL_KEY).expect("End is a known key");
++            let (vk, _) =
++                crate::input::keysym::resolve(DEFAULT_CANCEL_KEY).expect("End is a known key");
+             (vk, DEFAULT_CANCEL_KEY.to_string())
+         }
+     }
+@@ -74,39 +81,138 @@ pub fn cancel_vk() -> u16 {
+     CANCEL_KEY.get_or_init(load_cancel_key).0
+ }
+ 
+-/// How long after OpenControl's last injected event its input still counts as
+-/// "in progress". Injected events reach the watchers asynchronously, and a key
+-/// stays down between its press and release events.
+-const SYNTHETIC_GRACE_MS: i64 = 1000;
++fn cancel_name() -> &'static str {
++    CANCEL_KEY.get_or_init(load_cancel_key).1.as_str()
++}
++
++// ---- cancel gesture --------------------------------------------------------
++
++/// How the physical cancel key has to be pressed.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Gesture {
++    /// One press is enough (upstream behavior).
++    Single,
++    /// Two presses within [`DOUBLE_WINDOW_MS`].
++    Double,
++    /// The key is held down for [`HOLD_MS`].
++    Hold,
++}
++
++/// Default: two presses, so one accidental or spurious press never stops anything.
++const DEFAULT_GESTURE: Gesture = Gesture::Double;
++const DOUBLE_WINDOW_MS: i64 = 1500;
++const HOLD_MS: i64 = 1000;
++
++static GESTURE: std::sync::OnceLock<Gesture> = std::sync::OnceLock::new();
++
++fn gesture() -> Gesture {
++    *GESTURE.get_or_init(|| {
++        let Some((value, source)) = setting("OPENCONTROL_CANCEL_MODE", "cancel-mode.txt") else {
++            return DEFAULT_GESTURE;
++        };
++        match value.to_ascii_lowercase().as_str() {
++            "single" | "press" => Gesture::Single,
++            "double" | "double-press" | "doublepress" => Gesture::Double,
++            "hold" => Gesture::Hold,
++            other => {
++                eprintln!(
++                    "opencontrol: unknown cancel mode {other:?} ({source}); using double"
++                );
++                DEFAULT_GESTURE
++            }
++        }
++    })
++}
++
++fn gesture_name(g: Gesture) -> &'static str {
++    match g {
++        Gesture::Single => "single",
++        Gesture::Double => "double",
++        Gesture::Hold => "hold",
++    }
++}
++
++/// Whether injected cancel-key presses from other software count. Default: no.
++static ACCEPT_INJECTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++
++fn accept_injected() -> bool {
++    *ACCEPT_INJECTED.get_or_init(|| {
++        setting("OPENCONTROL_CANCEL_ACCEPT_INJECTED", "cancel-accept-injected.txt")
++            .is_some_and(|(v, _)| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
++    })
++}
++
++// ---- activity --------------------------------------------------------------
++
++/// Number of tool calls running right now.
++static ACTIVE_TOOLS: AtomicU32 = AtomicU32::new(0);
++/// Time of the last tool activity (start, input, end).
++static LAST_ACTIVITY_MS: AtomicI64 = AtomicI64::new(0);
++/// Agents spend most of their time between tool calls, so a cancel press still
++/// counts for this long after the last tool call ended. Default 60 s.
++const DEFAULT_IDLE_GRACE_MS: i64 = 60_000;
++static IDLE_GRACE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
++
++fn idle_grace_ms() -> i64 {
++    *IDLE_GRACE.get_or_init(|| {
++        setting("OPENCONTROL_CANCEL_IDLE_SECS", "cancel-idle-secs.txt")
++            .and_then(|(v, _)| v.parse::<i64>().ok())
++            .filter(|s| *s >= 0)
++            .map(|s| s.saturating_mul(1000))
++            .unwrap_or(DEFAULT_IDLE_GRACE_MS)
++    })
++}
+ 
+-/// Number of OpenControl input actions (or single injected events) in progress.
+-static SYNTHETIC_DEPTH: AtomicU32 = AtomicU32::new(0);
+-/// Time of the last end of injected input.
+-static SYNTHETIC_END_MS: AtomicI64 = AtomicI64::new(0);
++/// True while a tool call runs or within the idle grace window after the last one.
++/// Before the first tool call OpenControl counts as idle.
++fn tool_running() -> bool {
++    if ACTIVE_TOOLS.load(Ordering::SeqCst) > 0 {
++        return true;
++    }
++    let last = LAST_ACTIVITY_MS.load(Ordering::SeqCst);
++    last != 0 && now_ms() - last < idle_grace_ms()
++}
+ 
+-/// Held for as long as OpenControl injects input. While any guard is alive, and for
+-/// [`SYNTHETIC_GRACE_MS`] afterwards, no watcher treats the cancel key as pressed,
+-/// so keys injected by OpenControl itself can never cancel.
+-pub struct SyntheticInput(());
++/// Held while a tool call runs. Cancel presses made while OpenControl is idle
++/// (no tool call for longer than the idle grace window) are logged but never
++/// latched, so they cannot stop a later tool call.
++pub struct ToolActivity(());
+ 
+-/// Start marking OpenControl's own input. Nests: guards can overlap.
+-pub fn synthetic_input() -> SyntheticInput {
+-    SYNTHETIC_DEPTH.fetch_add(1, Ordering::SeqCst);
+-    SyntheticInput(())
++pub fn tool_activity() -> ToolActivity {
++    ACTIVE_TOOLS.fetch_add(1, Ordering::SeqCst);
++    LAST_ACTIVITY_MS.store(now_ms(), Ordering::SeqCst);
++    ToolActivity(())
+ }
+ 
+-impl Drop for SyntheticInput {
++impl Drop for ToolActivity {
+     fn drop(&mut self) {
+-        // Record the end time before lowering the depth, so there is no gap.
+-        SYNTHETIC_END_MS.store(now_ms(), Ordering::SeqCst);
+-        SYNTHETIC_DEPTH.fetch_sub(1, Ordering::SeqCst);
++        LAST_ACTIVITY_MS.store(now_ms(), Ordering::SeqCst);
++        ACTIVE_TOOLS.fetch_sub(1, Ordering::SeqCst);
+     }
+ }
+ 
+-/// True while OpenControl is injecting input, or shortly after.
+-pub fn synthetic_recent() -> bool {
+-    SYNTHETIC_DEPTH.load(Ordering::SeqCst) > 0
+-        || now_ms() - SYNTHETIC_END_MS.load(Ordering::SeqCst) < SYNTHETIC_GRACE_MS
++// ---- OpenControl's own cancel-key presses ----------------------------------
++
++/// The cancel key is currently held down by OpenControl itself.
++static OWN_CANCEL_DOWN: AtomicBool = AtomicBool::new(false);
++/// Time OpenControl last pressed or released the cancel key.
++static OWN_CANCEL_EVENT_MS: AtomicI64 = AtomicI64::new(0);
++/// Injected events can reach the watchers a little after `SendInput` returns.
++const OWN_CANCEL_GRACE_MS: i64 = 300;
++
++/// Called for every keyboard event OpenControl sends (never for other keys'
++/// details: only the cancel key is tracked).
++pub fn note_own_key(vk: u16, up: bool) {
++    if vk != cancel_vk() {
++        return;
++    }
++    OWN_CANCEL_DOWN.store(!up, Ordering::SeqCst);
++    OWN_CANCEL_EVENT_MS.store(now_ms(), Ordering::SeqCst);
++}
++
++fn own_cancel_recent() -> bool {
++    OWN_CANCEL_DOWN.load(Ordering::SeqCst)
++        || now_ms() - OWN_CANCEL_EVENT_MS.load(Ordering::SeqCst) < OWN_CANCEL_GRACE_MS
+ }
+ 
+ /// Mark that synthetic input is happening now (suppresses the polling Escape watcher
+@@ -118,9 +224,25 @@ pub fn mark_input() {
+ }
+ 
+ pub fn is_interrupted() -> bool {
+-    INTERRUPTED.load(Ordering::SeqCst)
++    if !INTERRUPTED.load(Ordering::SeqCst) {
++        return false;
++    }
++    // Drop a latched cancel that no tool call picked up within the idle grace
++    // window, so it cannot stop a much later call.
++    if ACTIVE_TOOLS.load(Ordering::SeqCst) == 0 {
++        let at = LATCHED_AT_MS.load(Ordering::SeqCst);
++        if now_ms() - at > idle_grace_ms()
++            && INTERRUPTED.compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok()
++        {
++            log_event("latched cancel expired: no tool call picked it up within the idle grace window");
++            return false;
++        }
++    }
++    true
+ }
+ 
++static LATCHED_AT_MS: AtomicI64 = AtomicI64::new(0);
++
+ pub fn clear_interrupt() {
+     INTERRUPTED.store(false, Ordering::SeqCst);
+ }
+@@ -163,139 +285,408 @@ pub fn raw_listener_active() -> bool {
+     RAW_ACTIVE.load(Ordering::SeqCst)
+ }
+ 
+-/// The parts of a raw keyboard event that decide whether the user pressed Escape.
+-struct RawKey {
+-    from_device: bool,
+-    vkey: u16,
+-    flags: u16,
+-    extra: u32,
++// ---- diagnostic log --------------------------------------------------------
++
++static LOG_TX: std::sync::OnceLock<Option<std::sync::mpsc::Sender<String>>> = std::sync::OnceLock::new();
++
++/// `%LOCALAPPDATA%\OpenControl\cancel.log`, or `cancel.log` next to the exe.
++fn log_path() -> Option<std::path::PathBuf> {
++    if let Ok(dir) = std::env::var("LOCALAPPDATA")
++        && !dir.trim().is_empty()
++    {
++        let dir = std::path::PathBuf::from(dir).join("OpenControl");
++        let _ = std::fs::create_dir_all(&dir);
++        return Some(dir.join("cancel.log"));
++    }
++    std::env::current_exe()
++        .ok()
++        .and_then(|exe| exe.parent().map(|d| d.join("cancel.log")))
+ }
+ 
+-/// Cancel-key key-down that came from a keyboard device and not from `SendInput`.
+-///
+-/// Injected events carry no device handle in practice, but Microsoft does not
+-/// document that, so our own events are also recognised by their tag.
+-fn is_physical_escape(key: &RawKey) -> bool {
+-    is_cancel_candidate(key) && !synthetic_recent()
++fn log_sender() -> &'static Option<std::sync::mpsc::Sender<String>> {
++    LOG_TX.get_or_init(|| {
++        let (tx, rx) = std::sync::mpsc::channel::<String>();
++        std::thread::Builder::new()
++            .name("cu-cancel-log".into())
++            .spawn(move || {
++                use std::io::Write;
++                for line in rx {
++                    eprintln!("opencontrol: {line}");
++                    let Some(path) = log_path() else { continue };
++                    // Keep the log small.
++                    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_000_000) {
++                        let _ = std::fs::rename(&path, path.with_extension("log.1"));
++                    }
++                    if let Ok(mut f) =
++                        std::fs::OpenOptions::new().create(true).append(true).open(&path)
++                    {
++                        let _ = writeln!(f, "{line}");
++                    }
++                }
++            })
++            .ok()
++            .map(|_| tx)
++    })
+ }
+ 
+-/// A cancel-key press from a keyboard device that does not carry OpenControl's own
+-/// input tag, ignoring whether OpenControl is injecting input right now.
+-fn is_cancel_candidate(key: &RawKey) -> bool {
+-    const RI_KEY_BREAK: u16 = 1;
+-    key.vkey == cancel_vk()
+-        && key.flags & RI_KEY_BREAK == 0
+-        && key.from_device
+-        && key.extra != crate::input::OWN_INPUT_TAG
++/// Record one cancel-related line. Only cancel-key events are logged, never other
++/// keystrokes. The line is handed to a background thread, so callers such as the
++/// low-level keyboard hook never do file I/O.
++fn log_event(line: &str) {
++    let secs = SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map(|d| d.as_secs())
++        .unwrap_or(0);
++    if let Some(tx) = log_sender() {
++        let _ = tx.send(format!("unix={secs} {line}"));
++    }
+ }
+ 
+-/// Presses ignored because OpenControl was injecting input (diagnostics).
+-static IGNORED_DURING_SYNTHETIC: AtomicU32 = AtomicU32::new(0);
++// ---- decision --------------------------------------------------------------
++
++/// One cancel-key event as seen by a watcher.
++#[derive(Clone, Debug)]
++struct KeyEvent {
++    source: &'static str,
++    down: bool,
++    vk: u16,
++    scan: u32,
++    flags: u32,
++    injected: bool,
++    own_tag: bool,
++    device: String,
++}
+ 
+-/// Decide whether a raw keyboard event trips the cancel, logging the reason when a
+-/// cancel-key press is ignored.
+-fn raw_event_cancels(key: &RawKey) -> bool {
+-    if !is_cancel_candidate(key) {
+-        return false;
++#[derive(Default)]
++struct GestureState {
++    /// The physical cancel key is currently down (repeats ignored).
++    down: bool,
++    down_since: i64,
++    /// Time of the previous physical press (for double press).
++    last_press: i64,
++    hold_fired: bool,
++}
++
++static GESTURE_STATE: Mutex<GestureState> = Mutex::new(GestureState {
++    down: false,
++    down_since: 0,
++    last_press: 0,
++    hold_fired: false,
++});
++
++fn trip(reason: &str, ev: Option<&KeyEvent>) {
++    LATCHED_AT_MS.store(now_ms(), Ordering::SeqCst);
++    let already = INTERRUPTED.swap(true, Ordering::SeqCst);
++    if already {
++        return;
+     }
+-    if !is_physical_escape(key) {
+-        let n = IGNORED_DURING_SYNTHETIC.fetch_add(1, Ordering::Relaxed) + 1;
+-        eprintln!(
+-            "opencontrol: cancel key press ignored because OpenControl was injecting input ({n} so far)"
+-        );
+-        return false;
++    let detail = ev
++        .map(|e| {
++            format!(
++                " source={} vk=0x{:02X} scan=0x{:X} flags=0x{:X} injected={} own_tag={} device={}",
++                e.source, e.vk, e.scan, e.flags, e.injected, e.own_tag, e.device
++            )
++        })
++        .unwrap_or_default();
++    log_event(&format!(
++        "CANCEL {reason} key={} mode={} tool_running={} active_tools={}{detail}",
++        cancel_name(),
++        gesture_name(gesture()),
++        tool_running(),
++        ACTIVE_TOOLS.load(Ordering::SeqCst)
++    ));
++}
++
++/// Process a cancel-key event (key down or up) from any watcher.
++fn on_cancel_event(ev: &KeyEvent) {
++    let mut st = GESTURE_STATE.lock().unwrap_or_else(|e| e.into_inner());
++    let now = now_ms();
++    let desc = format!(
++        "source={} vk=0x{:02X} scan=0x{:X} flags=0x{:X} injected={} own_tag={} device={} tool_running={} active_tools={}",
++        ev.source,
++        ev.vk,
++        ev.scan,
++        ev.flags,
++        ev.injected,
++        ev.own_tag,
++        ev.device,
++        tool_running(),
++        ACTIVE_TOOLS.load(Ordering::SeqCst)
++    );
++    if !ev.down {
++        if st.down {
++            st.down = false;
++        }
++        return;
+     }
+-    eprintln!("opencontrol: cancel key pressed (physical key, raw input)");
+-    true
++    if ev.own_tag || own_cancel_recent() {
++        log_event(&format!("ignored: cancel key sent by OpenControl itself; {desc}"));
++        return;
++    }
++    if ev.injected && !accept_injected() {
++        log_event(&format!("ignored: injected cancel key (not a physical press); {desc}"));
++        return;
++    }
++    if st.down {
++        return; // auto-repeat while held
++    }
++    st.down = true;
++    st.down_since = now;
++    st.hold_fired = false;
++    if !tool_running() {
++        st.last_press = 0;
++        log_event(&format!("ignored: cancel key pressed while OpenControl was idle; {desc}"));
++        return;
++    }
++    match gesture() {
++        Gesture::Single => trip("single press", Some(ev)),
++        Gesture::Double => {
++            if st.last_press != 0 && now - st.last_press <= DOUBLE_WINDOW_MS {
++                st.last_press = 0;
++                trip("double press", Some(ev));
++            } else {
++                st.last_press = now;
++                log_event(&format!(
++                    "first press of double-press cancel; press again within {} ms to stop; {desc}",
++                    DOUBLE_WINDOW_MS
++                ));
++            }
++        }
++        Gesture::Hold => {
++            log_event(&format!(
++                "cancel key down; hold it for {} ms to stop; {desc}",
++                HOLD_MS
++            ));
++        }
++    }
++}
++
++/// Called regularly: fire a hold-mode cancel once the key has been held long enough.
++fn check_hold() {
++    if gesture() != Gesture::Hold {
++        return;
++    }
++    let mut st = GESTURE_STATE.lock().unwrap_or_else(|e| e.into_inner());
++    if st.down && !st.hold_fired && now_ms() - st.down_since >= HOLD_MS {
++        st.hold_fired = true;
++        if tool_running() {
++            drop(st);
++            trip("held", None);
++        }
++    }
++}
++
++// ---- watchers --------------------------------------------------------------
++
++/// Low-level keyboard hook: sees every key event with its injected flags.
++unsafe extern "system" fn ll_keyboard_proc(
++    code: i32,
++    wparam: windows::Win32::Foundation::WPARAM,
++    lparam: windows::Win32::Foundation::LPARAM,
++) -> windows::Win32::Foundation::LRESULT {
++    use windows::Win32::UI::WindowsAndMessaging::{
++        CallNextHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED,
++        LLKHF_UP, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
++    };
++    if code == HC_ACTION as i32 {
++        let msg = wparam.0 as u32;
++        let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
++        let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
++        if down || up {
++            let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
++            if kb.vkCode as u16 == cancel_vk() {
++                let f = kb.flags;
++                on_cancel_event(&KeyEvent {
++                    source: "ll-hook",
++                    down: down && f & LLKHF_UP == KBDLLHOOKSTRUCT_FLAGS_ZERO,
++                    vk: kb.vkCode as u16,
++                    scan: kb.scanCode,
++                    flags: f.0,
++                    injected: f & LLKHF_INJECTED != KBDLLHOOKSTRUCT_FLAGS_ZERO
++                        || f & LLKHF_LOWER_IL_INJECTED != KBDLLHOOKSTRUCT_FLAGS_ZERO,
++                    own_tag: kb.dwExtraInfo as u32 == crate::input::OWN_INPUT_TAG,
++                    device: "-".into(),
++                });
++            }
++        }
++    }
++    unsafe { CallNextHookEx(None, code, wparam, lparam) }
++}
++
++#[allow(non_upper_case_globals)]
++const KBDLLHOOKSTRUCT_FLAGS_ZERO: windows::Win32::UI::WindowsAndMessaging::KBDLLHOOKSTRUCT_FLAGS =
++    windows::Win32::UI::WindowsAndMessaging::KBDLLHOOKSTRUCT_FLAGS(0);
++
++/// The parts of a raw keyboard event that decide whether the user pressed Escape.
++#[derive(Clone, Debug)]
++struct RawKey {
++    from_device: bool,
++    vkey: u16,
++    scan: u16,
++    flags: u16,
++    extra: u32,
++    device: String,
+ }
+ 
+-/// Start the physical-Escape watchers once (idempotent).
++/// Start the cancel-key watchers once (idempotent).
+ pub fn spawn_escape_watcher() {
+     if WATCHER_STARTED.swap(true, Ordering::SeqCst) {
+         return;
+     }
++    let _ = cancel_vk();
++    // Start the log thread and read settings now, so the keyboard hook never has to.
++    let _ = log_sender();
++    let _ = idle_grace_ms();
++    let _ = gesture();
++    let _ = accept_injected();
++    log_event(&format!(
++        "start: cancel key={} mode={} accept_injected={}",
++        cancel_name(),
++        gesture_name(gesture()),
++        accept_injected()
++    ));
+     let raw = std::thread::Builder::new()
+         .name("cu-escape-raw".into())
+         .spawn(|| {
+             if let Err(e) = listen_raw_input() {
+-                eprintln!("opencontrol: raw Escape listener unavailable, polling only: {e}");
++                log_event(&format!("raw-input listener / hook thread ended: {e}"));
+             }
+             RAW_ACTIVE.store(false, Ordering::SeqCst);
++            HOOK_ACTIVE.store(false, Ordering::SeqCst);
+         });
+     if let Err(e) = raw {
+-        eprintln!("opencontrol: raw Escape listener unavailable, polling only: {e}");
++        log_event(&format!("could not start the keyboard listener thread: {e}"));
+     }
+     std::thread::spawn(|| {
+         use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+         let cancel = cancel_vk() as i32;
++        let mut was_down = false;
+         loop {
+-            std::thread::sleep(std::time::Duration::from_millis(40));
+-            if raw_listener_active() {
+-                continue; // raw input is the authority on physical presses
+-            }
+-            if synthetic_recent() {
+-                continue; // never count keys injected by OpenControl itself
++            std::thread::sleep(std::time::Duration::from_millis(30));
++            check_hold();
++            if HOOK_ACTIVE.load(Ordering::SeqCst) || raw_listener_active() {
++                continue; // event-based watchers are the authority
+             }
+-            if now_ms() - LAST_INPUT_MS.load(Ordering::Relaxed) < 300 {
+-                continue; // ignore Escape right after our own input
+-            }
+-            let down = unsafe { GetAsyncKeyState(cancel) };
+-            if (down as u16 & 0x8000) != 0 && !INTERRUPTED.swap(true, Ordering::SeqCst) {
+-                eprintln!("opencontrol: cancel key seen down (polling fallback, raw input unavailable)");
++            let down = (unsafe { GetAsyncKeyState(cancel) } as u16 & 0x8000) != 0;
++            if down != was_down {
++                was_down = down;
++                on_cancel_event(&KeyEvent {
++                    source: "polling",
++                    down,
++                    vk: cancel as u16,
++                    scan: 0,
++                    flags: 0,
++                    injected: false,
++                    own_tag: false,
++                    device: "-".into(),
++                });
+             }
+         }
+     });
+ }
+ 
+-/// Receive keyboard raw input for the whole session on a message-only window.
+-/// Returns only on failure or when the message loop ends.
++/// Receive keyboard raw input for the whole session on a message-only window, and
++/// host the low-level keyboard hook (hook callbacks run on the thread that
++/// installed the hook, while it processes messages).
+ fn listen_raw_input() -> windows::core::Result<()> {
+     use windows::Win32::UI::Input::{
+         HRAWINPUT, RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices,
+     };
+     use windows::Win32::UI::WindowsAndMessaging::{
+-        CreateWindowExW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG, WINDOW_EX_STYLE,
+-        WINDOW_STYLE, WM_INPUT,
++        CreateWindowExW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG, SetWindowsHookExW,
++        UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT,
+     };
+     use windows::core::w;
+     crate::worker::init_dpi();
+     unsafe {
+-        let hwnd = CreateWindowExW(
+-            WINDOW_EX_STYLE(0),
+-            w!("STATIC"),
+-            w!("OpenControl Escape listener"),
+-            WINDOW_STYLE(0),
+-            0,
+-            0,
+-            0,
+-            0,
+-            Some(HWND_MESSAGE),
+-            None,
+-            None,
+-            None,
+-        )?;
+-        RegisterRawInputDevices(
+-            &[RAWINPUTDEVICE {
+-                usUsagePage: 0x01, // generic desktop
+-                usUsage: 0x06,     // keyboard
+-                dwFlags: RIDEV_INPUTSINK,
+-                hwndTarget: hwnd,
+-            }],
+-            std::mem::size_of::<RAWINPUTDEVICE>() as u32,
+-        )?;
+-        RAW_ACTIVE.store(true, Ordering::SeqCst);
+-        let mut msg = MSG::default();
+-        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+-            if msg.message == WM_INPUT
+-                && let Some(key) = read_raw_key(HRAWINPUT(msg.lParam.0 as *mut _))
+-                && raw_event_cancels(&key)
+-            {
+-                INTERRUPTED.store(true, Ordering::SeqCst);
++        match SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), None, 0) {
++            Ok(hook) => {
++                HOOK_ACTIVE.store(true, Ordering::SeqCst);
++                log_event("low-level keyboard hook installed");
++                let _ = hook;
++                HOOK_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).replace(hook.0 as isize);
++            }
++            Err(e) => log_event(&format!("low-level keyboard hook unavailable: {e}")),
++        }
++        let result = (|| {
++            let hwnd = CreateWindowExW(
++                WINDOW_EX_STYLE(0),
++                w!("STATIC"),
++                w!("OpenControl Escape listener"),
++                WINDOW_STYLE(0),
++                0,
++                0,
++                0,
++                0,
++                Some(HWND_MESSAGE),
++                None,
++                None,
++                None,
++            )?;
++            RegisterRawInputDevices(
++                &[RAWINPUTDEVICE {
++                    usUsagePage: 0x01, // generic desktop
++                    usUsage: 0x06,     // keyboard
++                    dwFlags: RIDEV_INPUTSINK,
++                    hwndTarget: hwnd,
++                }],
++                std::mem::size_of::<RAWINPUTDEVICE>() as u32,
++            )?;
++            RAW_ACTIVE.store(true, Ordering::SeqCst);
++            let mut msg = MSG::default();
++            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
++                if msg.message == WM_INPUT
++                    && let Some(key) = read_raw_key(HRAWINPUT(msg.lParam.0 as *mut _))
++                {
++                    on_raw_key(&key);
++                }
++                DispatchMessageW(&msg);
+             }
+-            DispatchMessageW(&msg);
++            Err(windows::core::Error::from_thread())
++        })();
++        if let Some(h) = HOOK_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).take() {
++            let _ = UnhookWindowsHookEx(windows::Win32::UI::WindowsAndMessaging::HHOOK(
++                h as *mut core::ffi::c_void,
++            ));
++        }
++        result
++    }
++}
++
++static HOOK_HANDLE: Mutex<Option<isize>> = Mutex::new(None);
++
++const RI_KEY_BREAK: u16 = 1;
++
++/// Raw input is used for decisions only when the low-level hook is unavailable.
++/// Otherwise it only adds the device name to the log.
++fn on_raw_key(key: &RawKey) {
++    const VK_OVERRUN: u16 = 0xFF;
++    if key.vkey != cancel_vk() || key.vkey == VK_OVERRUN {
++        return;
++    }
++    if HOOK_ACTIVE.load(Ordering::SeqCst) {
++        if key.flags & RI_KEY_BREAK == 0 {
++            log_event(&format!(
++                "raw input saw the cancel key: scan=0x{:X} flags=0x{:X} from_device={} own_tag={} device={}",
++                key.scan,
++                key.flags,
++                key.from_device,
++                key.extra == crate::input::OWN_INPUT_TAG,
++                key.device
++            ));
+         }
+-        Err(windows::core::Error::from_thread())
++        return;
+     }
++    on_cancel_event(&KeyEvent {
++        source: "raw-input",
++        down: key.flags & RI_KEY_BREAK == 0,
++        vk: key.vkey,
++        scan: key.scan as u32,
++        flags: key.flags as u32,
++        injected: !key.from_device,
++        own_tag: key.extra == crate::input::OWN_INPUT_TAG,
++        device: key.device.clone(),
++    });
+ }
+ 
+ fn read_raw_key(handle: windows::Win32::UI::Input::HRAWINPUT) -> Option<RawKey> {
+@@ -316,15 +707,45 @@ fn read_raw_key(handle: windows::Win32::UI::Input::HRAWINPUT) -> Option<RawKey>
+             return None;
+         }
+         let key = raw.data.keyboard;
++        let from_device = !raw.header.hDevice.0.is_null();
+         Some(RawKey {
+-            from_device: !raw.header.hDevice.0.is_null(),
++            from_device,
+             vkey: key.VKey,
++            scan: key.MakeCode,
+             flags: key.Flags,
+             extra: key.ExtraInformation,
++            device: if from_device {
++                device_name(raw.header.hDevice)
++            } else {
++                "none".into()
++            },
+         })
+     }
+ }
+ 
++fn device_name(device: windows::Win32::Foundation::HANDLE) -> String {
++    use windows::Win32::UI::Input::{GetRawInputDeviceInfoW, RIDI_DEVICENAME};
++    let mut len = 0u32;
++    unsafe {
++        GetRawInputDeviceInfoW(Some(device), RIDI_DEVICENAME, None, &mut len);
++        if len == 0 || len > 1024 {
++            return "unknown".into();
++        }
++        let mut buf = vec![0u16; len as usize + 1];
++        let got = GetRawInputDeviceInfoW(
++            Some(device),
++            RIDI_DEVICENAME,
++            Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
++            &mut len,
++        );
++        if got == u32::MAX {
++            return "unknown".into();
++        }
++        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
++        String::from_utf16_lossy(&buf[..end])
++    }
++}
++
+ /// Serialises tests that touch the process-wide interrupt flag.
+ #[cfg(test)]
+ pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+@@ -336,6 +757,7 @@ pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+ 
+ #[cfg(test)]
+ pub(crate) fn trip_for_test() {
++    LATCHED_AT_MS.store(now_ms(), Ordering::SeqCst);
+     INTERRUPTED.store(true, Ordering::SeqCst);
+ }
+ 
+@@ -343,76 +765,107 @@ pub(crate) fn trip_for_test() {
+ mod tests {
+     use super::*;
+ 
+-    fn escape_down() -> RawKey {
+-        RawKey {
+-            from_device: true,
+-            vkey: cancel_vk(),
++    fn ev(down: bool, injected: bool, own_tag: bool) -> KeyEvent {
++        KeyEvent {
++            source: "test",
++            down,
++            vk: cancel_vk(),
++            scan: 0x53,
+             flags: 0,
+-            extra: 0,
++            injected,
++            own_tag,
++            device: "-".into(),
+         }
+     }
+ 
++    fn reset() {
++        clear_interrupt();
++        OWN_CANCEL_DOWN.store(false, Ordering::SeqCst);
++        OWN_CANCEL_EVENT_MS.store(0, Ordering::SeqCst);
++        let mut st = GESTURE_STATE.lock().unwrap();
++        *st = GestureState::default();
++    }
++
++    fn press() {
++        on_cancel_event(&ev(true, false, false));
++        on_cancel_event(&ev(false, false, false));
++    }
++
+     #[test]
+-    fn only_a_physical_escape_press_counts() {
+-        assert!(is_physical_escape(&escape_down()));
+-        // E0/E1 prefix bits do not hide a press.
+-        assert!(is_physical_escape(&RawKey {
+-            flags: 2,
+-            ..escape_down()
+-        }));
+-        assert!(!is_physical_escape(&RawKey {
+-            flags: 1,
+-            ..escape_down()
+-        }));
+-        assert!(!is_physical_escape(&RawKey {
+-            flags: 3,
+-            ..escape_down()
+-        }));
+-        assert!(!is_physical_escape(&RawKey {
+-            from_device: false,
+-            ..escape_down()
+-        }));
+-        assert!(!is_physical_escape(&RawKey {
+-            vkey: if cancel_vk() == 0x0D { 0x0E } else { 0x0D },
+-            ..escape_down()
+-        }));
+-        assert!(!is_physical_escape(&RawKey {
+-            extra: crate::input::OWN_INPUT_TAG,
+-            ..escape_down()
+-        }));
++    fn default_gesture_is_double_press() {
++        assert_eq!(gesture(), Gesture::Double);
+     }
+ 
+     #[test]
+-    fn physical_escape_ignores_the_own_input_cooldown() {
+-        mark_input();
+-        assert!(is_physical_escape(&escape_down()));
++    fn double_press_while_a_tool_runs_cancels_but_single_does_not() {
++        let _lock = test_lock();
++        reset();
++        let _tool = tool_activity();
++        press();
++        assert!(!is_interrupted(), "one press must not cancel");
++        press();
++        assert!(is_interrupted(), "two presses cancel");
++        reset();
+     }
+ 
+     #[test]
+-    fn cancel_is_ignored_while_opencontrol_injects_input_and_shortly_after() {
++    fn auto_repeat_does_not_count_as_second_press() {
+         let _lock = test_lock();
+-        {
+-            let _outer = synthetic_input();
+-            {
+-                let _inner = synthetic_input();
+-                assert!(!is_physical_escape(&escape_down()));
+-                assert!(!raw_event_cancels(&escape_down()));
+-            }
+-            // Still inside the outer action.
+-            assert!(!is_physical_escape(&escape_down()));
++        reset();
++        let _tool = tool_activity();
++        on_cancel_event(&ev(true, false, false));
++        on_cancel_event(&ev(true, false, false));
++        on_cancel_event(&ev(true, false, false));
++        assert!(!is_interrupted());
++        reset();
++    }
++
++    #[test]
++    fn injected_and_own_presses_never_cancel() {
++        let _lock = test_lock();
++        reset();
++        let _tool = tool_activity();
++        for _ in 0..3 {
++            on_cancel_event(&ev(true, true, false));
++            on_cancel_event(&ev(false, true, false));
++            on_cancel_event(&ev(true, true, true));
++            on_cancel_event(&ev(false, true, true));
+         }
+-        // Grace period right after the action.
+-        assert!(synthetic_recent());
+-        assert!(!is_physical_escape(&escape_down()));
+-        // Our own tag is never a candidate, whatever the timing.
+-        assert!(!is_cancel_candidate(&RawKey {
+-            extra: crate::input::OWN_INPUT_TAG,
+-            ..escape_down()
+-        }));
+-        // Once the grace period has passed, a physical press counts again.
+-        SYNTHETIC_END_MS.store(now_ms() - SYNTHETIC_GRACE_MS - 1, Ordering::SeqCst);
+-        assert!(!synthetic_recent());
+-        assert!(is_physical_escape(&escape_down()));
++        assert!(!is_interrupted());
++        // OpenControl pressing the cancel key itself, even if the event looks physical.
++        note_own_key(cancel_vk(), false);
++        press();
++        press();
++        assert!(!is_interrupted());
++        note_own_key(cancel_vk(), true);
++        reset();
++    }
++
++    #[test]
++    fn presses_while_idle_are_not_latched() {
++        let _lock = test_lock();
++        reset();
++        LAST_ACTIVITY_MS.store(0, Ordering::SeqCst);
++        press();
++        press();
++        press();
++        assert!(!is_interrupted());
++        let _tool = tool_activity();
++        assert!(!is_interrupted(), "idle presses must not stop the next tool call");
++        reset();
++    }
++
++    #[test]
++    fn other_keys_sent_by_opencontrol_do_not_block_cancel() {
++        let _lock = test_lock();
++        reset();
++        let _tool = tool_activity();
++        let other = if cancel_vk() == 0x41 { 0x42 } else { 0x41 };
++        note_own_key(other, false);
++        press();
++        press();
++        assert!(is_interrupted());
++        reset();
+     }
+ 
+     #[test]
+@@ -445,7 +898,6 @@ mod tests {
+         let woke = Instant::now();
+         let latency = woke.saturating_duration_since(tripper.join().unwrap());
+         println!("interrupt latency: {latency:?}");
+-        // Generous bound for a loaded build machine; the slice itself is 10 ms.
+         assert!(latency < Duration::from_millis(500), "{latency:?}");
+         clear_interrupt();
+     }
+diff --git a/src/main.rs b/src/main.rs
+index 407bd87..20e3f89 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -2343,6 +2343,9 @@ impl ServerHandler for Cu {
+         context: RequestContext<RoleServer>,
+     ) -> Result<CallToolResponse, McpError> {
+         capture::wgc::warm_up();
++        // Cancel presses made while no tool call runs (and none ran in the last 2 s)
++        // are not latched.
++        let _activity = interrupt::tool_activity();
+         if self.get_tool(&request.name).is_none() {
+             return Err(McpError::invalid_params("tool not found", None));
+         }
